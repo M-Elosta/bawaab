@@ -16,6 +16,10 @@ export interface ParsedReply {
   gradYear?: number;
   /** Fields that were missing or invalid, in FIELDS order. */
   problems: Field[];
+  /** Fields whose label appeared at all. Empty = not an attempt at the form (chit-chat). */
+  labeled: Field[];
+  /** The message, cleaned, with long digit runs on ID lines removed. This is what may be stored. */
+  redacted: string;
 }
 
 export const MAX_RAW_REPLY = 1000;
@@ -72,15 +76,20 @@ export function normalizeName(input: string): string | undefined {
 }
 
 // A labeled line: optional bullet or WhatsApp formatting (* _ ~), the label,
-// then ":" or "-" (or a dash or full-width colon that phones produce), then the value.
-// Longer labels come first so "andrew id" wins over "andrew".
+// an optional "(...)" hint like the one in the intro, then ":" or "-" (or a dash
+// or full-width colon that phones produce), then the value.
+// Longer labels come first so "andrew id" wins over "andrew" and "id".
 const LABELED_LINE =
-  /^[\s*_~•·-]*(graduation\s*year|grad\.?\s*year|year|andrew[\s_-]*id|andrew|name)[\s*_~]*[:\-–—：](.*)$/i;
+  /^[\s*_~•·-]*(graduation\s*year|grad\.?\s*year|year|andrew[\s_-]*id|andrew|id|name)\s*(?:\([^)\n]*\))?[\s*_~]*[:\-–—：](.*)$/i;
+
+/** Student ID numbers are not public: never keep long digit runs from an ID line. */
+const ID_NUMBER = /\d{6,}/g;
+export const NUMBER_REMOVED = "[number removed]";
 
 function fieldForLabel(label: string): Field {
   const l = label.toLowerCase();
   if (l.includes("year")) return "gradYear";
-  if (l.startsWith("andrew")) return "andrewId";
+  if (l.startsWith("andrew") || l === "id") return "andrewId";
   return "name";
 }
 
@@ -89,24 +98,31 @@ function stripFormatting(value: string): string {
 }
 
 export function parseReply(text: string, currentYear: number): ParsedReply {
-  const lines = cleanText(text.slice(0, MAX_PARSE_INPUT)).split("\n");
+  const lines = cleanText(westernDigits(text.slice(0, MAX_PARSE_INPUT))).split("\n");
+  const out = [...lines];
   const raw: Partial<Record<Field, string>> = {};
+  const labeled = new Set<Field>();
 
   for (let i = 0; i < lines.length; i++) {
     const match = LABELED_LINE.exec(lines[i] ?? "");
     if (!match) continue;
     const field = fieldForLabel(match[1] ?? "");
-    if (raw[field] !== undefined) continue; // first one wins
+    labeled.add(field);
     let value = stripFormatting(match[2] ?? "");
+    let valueLine = i;
     // "Name:" with the value on the next line.
     if (value === "") {
       const next = lines[i + 1];
-      if (next !== undefined && next.trim() !== "" && !LABELED_LINE.test(next)) value = stripFormatting(next);
+      if (next !== undefined && next.trim() !== "" && !LABELED_LINE.test(next)) {
+        value = stripFormatting(next);
+        valueLine = i + 1;
+      }
     }
-    if (value !== "") raw[field] = value;
+    if (field === "andrewId") out[valueLine] = (out[valueLine] ?? "").replace(ID_NUMBER, NUMBER_REMOVED);
+    if (value !== "" && raw[field] === undefined) raw[field] = value; // first one wins
   }
 
-  const result: ParsedReply = { problems: [] };
+  const result: ParsedReply = { problems: [], labeled: FIELDS.filter((f) => labeled.has(f)), redacted: out.join("\n") };
   const name = raw.name !== undefined ? normalizeName(raw.name) : undefined;
   const andrewId = raw.andrewId !== undefined ? normalizeAndrewId(raw.andrewId) : undefined;
   const gradYear = raw.gradYear !== undefined ? parseYear(raw.gradYear, currentYear) : undefined;

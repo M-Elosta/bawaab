@@ -98,7 +98,7 @@ Thank you for your interest in joining Example Group.
 To confirm you're a CMU student, please copy this message, fill it in, and send it back:
 
 Name:
-Andrew ID:
+Andrew ID (the part before @andrew.cmu.edu):
 Graduation year:
 
 If we don't hear back within 3 days, your request will be closed.
@@ -120,7 +120,7 @@ Thank you, we received your details. We'll review your request soon.
 ## Features
 
 - Private intro message for every join request, with one reminder and automatic expiry after 3 days.
-- Forgiving reply parser: case, spacing, dashes, Arabic-Indic digits, two-digit years, `@andrew.cmu.edu`, values on the next line, WhatsApp bold markers. Asks again (up to twice) for just the missing fields.
+- Forgiving reply parser: case, spacing, dashes, Arabic-Indic digits, two-digit years, `@andrew.cmu.edu`, values on the next line, WhatsApp bold markers. Asks again (up to twice) for just the missing fields. Chit-chat like "give me a minute" doesn't count as a reply, and a student ID number typed by mistake is rejected and never stored.
 - Web dashboard: counts, tabs per state, a page per applicant with full history, notes, and a link to the directory.
 - Approve and reject from the dashboard; the change happens in WhatsApp immediately.
 - Blacklist by phone number or Andrew ID, checked at request time, at reply time and every morning.

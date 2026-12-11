@@ -8,7 +8,7 @@ Thank you for your interest in joining ${groupName}.
 To confirm you're a CMU student, please copy this message, fill it in, and send it back:
 
 Name:
-Andrew ID:
+Andrew ID (the part before @andrew.cmu.edu):
 Graduation year:
 
 If we don't hear back within 3 days, your request will be closed.`;
@@ -23,7 +23,7 @@ export function reaskMessage(fields: string): string {
   return `Sorry, I couldn't read ${fields}. Please copy this, fill in all three lines, and send it back:
 
 Name:
-Andrew ID:
+Andrew ID (the part before @andrew.cmu.edu):
 Graduation year:`;
 }
 

@@ -12,6 +12,7 @@ describe("join requests", () => {
     expect(app).toMatchObject({ state: "WAITING_REPLY", requesterJid: LID, phone: "97411111111", introSentAt: null });
     expect(t.repo.nextUnsent(5)).toMatchObject({ kind: "intro", toJid: LID });
     expect(t.repo.nextUnsent(5)?.body).toContain("Test Group");
+    expect(t.repo.nextUnsent(5)?.body).toContain("Andrew ID (the part before @andrew.cmu.edu):");
   });
 
   it("sends the intro after the random delay and records intro_sent_at", async () => {

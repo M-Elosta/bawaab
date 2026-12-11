@@ -1,10 +1,10 @@
 // What the bot does when something happens in WhatsApp.
 // All WhatsApp access goes through the WhatsApp interface, so this is tested with the fake.
 import type { Config } from "../config.ts";
-import { capRawReply, describeFields, FIELDS, MAX_REASKS, parseReply, type Field } from "../core/parser.ts";
+import { capRawReply, describeFields, FIELDS, MAX_REASKS, parseReply, type Field, type ParsedReply } from "../core/parser.ts";
 import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
 import { localYear } from "../core/time.ts";
-import { TransitionError, type Application, type Repo } from "../db/queries.ts";
+import { TransitionError, type Application, type ApplicationUpdate, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
 import { introMessage, reaskMessage, RECEIVED_MESSAGE } from "./messages.ts";
 import {
@@ -156,39 +156,46 @@ export class Bot {
   // ── Private messages (replies) ───────────────────────────────────────────
 
   /**
-   * A private text message. Only replies from people whose application is
-   * WAITING_REPLY are used; everything else is ignored.
+   * A private text message from someone with an open application.
+   * - WAITING_REPLY: parse it; re-ask for missing fields (max 2), then NEEDS_REVIEW.
+   * - NEEDS_REVIEW with missing fields: a later reply may still fill them in.
+   * - A message with none of the labels (chit-chat like "give me a minute") is not
+   *   an attempt: it is ignored and does not use up a re-ask.
+   * Everything else is ignored.
    */
   async handleText(msg: IncomingText): Promise<void> {
-    const { repo, wa, config, logger } = this.deps;
+    const { repo, wa, config } = this.deps;
     const own = wa.ownJids().map(normalizeJid);
     if (own.includes(normalizeJid(msg.fromJid))) return;
 
     const phone = phoneFromPnJid(msg.altJid) ?? phoneFromPnJid(msg.fromJid);
     const app = repo.findOpenApplication([msg.fromJid, msg.altJid], phone);
-    if (!app || app.state !== "WAITING_REPLY" || this.inFlight.has(app.id)) return;
+    if (!app || this.inFlight.has(app.id)) return;
     if (!app.phone && phone) repo.updateApplication(app.id, { phone });
 
+    const needsMore = app.state === "NEEDS_REVIEW" && (app.name === null || app.andrewId === null || app.gradYear === null);
+    if (app.state !== "WAITING_REPLY" && !needsMore) return;
+
     const parsed = parseReply(msg.text, localYear(repo.now(), config.TZ));
+    if (parsed.labeled.length === 0) {
+      repo.addEvent(app.id, "bot", "chat_ignored", "Message without any of the three labels: not counted as a reply");
+      return;
+    }
+
+    if (app.state === "NEEDS_REVIEW") {
+      await this.fillMissing(app, parsed, phone);
+      return;
+    }
+
     // Keep valid fields from earlier replies, so people can fix just what was wrong.
     const name = parsed.name ?? app.name;
     const andrewId = parsed.andrewId ?? app.andrewId;
     const gradYear = parsed.gradYear ?? app.gradYear;
     const have: Record<Field, unknown> = { name, andrewId, gradYear };
     const missing = FIELDS.filter((f) => have[f] === null || have[f] === undefined);
-    const fields = { name, andrewId, gradYear, rawReply: capRawReply(msg.text), repliedAt: repo.now().toISOString() };
+    const fields = { name, andrewId, gradYear, rawReply: capRawReply(parsed.redacted), repliedAt: repo.now().toISOString() };
 
-    const blacklisted = repo.findBlacklisted({ phone: phone ?? app.phone, andrewId });
-    if (blacklisted) {
-      repo.updateApplication(app.id, fields);
-      const result = await this.decide(app.id, "reject", "REJECTED", {
-        actor: "bot",
-        action: "blacklisted",
-        detail: `Blacklisted ${blacklisted.kind === "phone" ? "phone" : "Andrew ID"} (${blacklisted.reason ?? "no reason given"}). Rejected without a message.`,
-      });
-      if (!result.ok) logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
-      return;
-    }
+    if (await this.rejectIfBlacklisted(app, phone, andrewId, fields)) return;
 
     if (missing.length > 0 && app.reaskCount < MAX_REASKS) {
       repo.updateApplication(app.id, { ...fields, reaskCount: app.reaskCount + 1 });
@@ -203,7 +210,47 @@ export class Bot {
         : `Reply still incomplete after ${MAX_REASKS} re-asks (missing: ${missing.join(", ")}). Moved to review so a human can look.`;
     repo.transition(app.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", detail, fields });
     repo.enqueue({ kind: "received", toJid: msg.fromJid, body: RECEIVED_MESSAGE, applicationId: app.id });
-    logger.info({ applicationId: app.id, complete: missing.length === 0 }, "reply received");
+    this.deps.logger.info({ applicationId: app.id, complete: missing.length === 0 }, "reply received");
+  }
+
+  /** NEEDS_REVIEW but incomplete: fill in only the fields still missing. No message is sent. */
+  private async fillMissing(app: Application, parsed: ParsedReply, phone: string | undefined): Promise<void> {
+    const { repo } = this.deps;
+    const filled = FIELDS.filter((f) => app[f] === null && parsed[f] !== undefined);
+    if (filled.length === 0) {
+      repo.addEvent(app.id, "bot", "reply_ignored", "Another reply, but it did not add any missing field");
+      return;
+    }
+    const fields = {
+      name: app.name ?? parsed.name ?? null,
+      andrewId: app.andrewId ?? parsed.andrewId ?? null,
+      gradYear: app.gradYear ?? parsed.gradYear ?? null,
+      rawReply: capRawReply(parsed.redacted),
+      repliedAt: repo.now().toISOString(),
+    };
+    if (await this.rejectIfBlacklisted(app, phone, fields.andrewId, fields)) return;
+    repo.updateApplication(app.id, fields);
+    const still = FIELDS.filter((f) => fields[f] === null);
+    repo.addEvent(app.id, "bot", "reply_completed", `Filled in: ${filled.join(", ")}${still.length ? `. Still missing: ${still.join(", ")}` : ""}`);
+  }
+
+  /** Blacklisted phone or Andrew ID: save what they sent, reject in WhatsApp, no message. */
+  private async rejectIfBlacklisted(
+    app: Application,
+    phone: string | undefined,
+    andrewId: string | null | undefined,
+    fields: ApplicationUpdate,
+  ): Promise<boolean> {
+    const blacklisted = this.deps.repo.findBlacklisted({ phone: phone ?? app.phone, andrewId });
+    if (!blacklisted) return false;
+    this.deps.repo.updateApplication(app.id, fields);
+    const result = await this.decide(app.id, "reject", "REJECTED", {
+      actor: "bot",
+      action: "blacklisted",
+      detail: `Blacklisted ${blacklisted.kind === "phone" ? "phone" : "Andrew ID"} (${blacklisted.reason ?? "no reason given"}). Rejected without a message.`,
+    });
+    if (!result.ok) this.deps.logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
+    return true;
   }
 
   // ── People added to the group ────────────────────────────────────────────

@@ -63,7 +63,7 @@ Thank you for your interest in joining {GROUP_NAME}.
 To confirm you're a CMU student, please copy this message, fill it in, and send it back:
 
 Name:
-Andrew ID:
+Andrew ID (the part before @andrew.cmu.edu):
 Graduation year:
 
 If we don't hear back within 3 days, your request will be closed.
@@ -79,7 +79,7 @@ Assalamu alaikum, a quick reminder to send your details so we can review your re
 Sorry, I couldn't read {FIELDS}. Please copy this, fill in all three lines, and send it back:
 
 Name:
-Andrew ID:
+Andrew ID (the part before @andrew.cmu.edu):
 Graduation year:
 ```
 
@@ -94,12 +94,14 @@ Approval and rejection send nothing: WhatsApp already tells people when they're 
 
 Pure function, heavily unit tested.
 
-- Find labeled lines, case-insensitive, `:` or `-` after the label. Labels: `name`; `andrew id` / `andrewid` / `andrew`; `graduation year` / `grad year` / `year`.
-- Andrew ID: trim, lowercase, strip a leading `@`, strip `@andrew.cmu.edu` or `@cmu.edu`. Must match `^[a-z][a-z0-9]{1,19}$`.
+- Find labeled lines, case-insensitive, `:` or `-` after the label, optionally with a `(...)` hint in between (the intro's own line has one). Labels: `name`; `andrew id` / `andrewid` / `andrew` / `id`; `graduation year` / `grad year` / `year`.
+- A message with none of the labels ("give me a minute") is not an attempt: ignore it. No re-ask, nothing counted.
+- Andrew ID: trim, lowercase, strip a leading `@`, strip `@andrew.cmu.edu` or `@cmu.edu`. Must match `^[a-z][a-z0-9]{1,19}$`. Digits-only values (student ID numbers) are invalid, and runs of 6+ digits on an ID line are removed before the reply is stored: student ID numbers are not public.
 - Year: convert Arabic-Indic digits (٠-٩) to 0-9. Accept 4 digits, or 2 digits meaning 20xx. Valid range: current year to current year + 6.
 - Name: trimmed, 2 to 80 characters.
 - Cap the stored raw reply at 1000 characters.
 - Missing or invalid fields → re-ask (max 2 re-asks). After that, move to `NEEDS_REVIEW` anyway with the raw reply so a human can look.
+- While an application is `NEEDS_REVIEW` with missing fields, a later reply may still fill in the missing ones (no message sent, existing fields kept).
 - Ignore: group messages, media, messages from people with no open application, messages from the bot's own number.
 
 ## 5. Outbox (sending messages safely)

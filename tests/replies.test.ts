@@ -61,16 +61,53 @@ describe("replies", () => {
 
   it("after 2 re-asks, moves to NEEDS_REVIEW anyway with the raw reply", async () => {
     const { t, app } = await waiting();
-    await t.bot.handleText({ fromJid: LID, text: "hello?" });
-    await t.bot.handleText({ fromJid: LID, text: "what do you need" });
-    await t.bot.handleText({ fromJid: LID, text: "I am Ahmed from CMU" });
-    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "NEEDS_REVIEW", reaskCount: 2, rawReply: "I am Ahmed from CMU" });
+    await t.bot.handleText({ fromJid: LID, text: "Name: A" });
+    await t.bot.handleText({ fromJid: LID, text: "Andrew ID: 123" });
+    await t.bot.handleText({ fromJid: LID, text: "Year: soon" });
+    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "NEEDS_REVIEW", reaskCount: 2, rawReply: "Year: soon", name: null });
     const kinds = [];
     for (let m = t.repo.nextUnsent(5); m; m = t.repo.nextUnsent(5)) {
       kinds.push(m.kind);
       t.repo.markSent(m.id);
     }
     expect(kinds).toEqual(["reask", "reask", "received"]);
+  });
+
+  it("ignores chit-chat: no re-ask, nothing counted (the real-phone case)", async () => {
+    const { t, app } = await waiting();
+    await t.bot.handleText({ fromJid: LID, text: "Wait give me a bit" });
+    await t.bot.handleText({ fromJid: LID, text: "I'm on a phone call" });
+    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "WAITING_REPLY", reaskCount: 0, rawReply: null });
+    expect(t.repo.nextUnsent(5)).toBeUndefined();
+    await t.bot.handleText({ fromJid: LID, text: GOOD });
+    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "NEEDS_REVIEW", name: "Ahmed Ali", andrewId: "aali", gradYear: 2027, reaskCount: 0 });
+    expect(t.repo.listEvents(app.id).filter((e) => e.action === "chat_ignored")).toHaveLength(2);
+  });
+
+  it("accepts a later reply that fills in missing fields while in NEEDS_REVIEW, without messaging", async () => {
+    const { t, app } = await waiting();
+    await t.bot.handleText({ fromJid: LID, text: "Name: Ahmed Ali" });
+    await t.bot.handleText({ fromJid: LID, text: "Name: Ahmed Ali" });
+    await t.bot.handleText({ fromJid: LID, text: "Name: Ahmed Ali" });
+    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "NEEDS_REVIEW", andrewId: null, gradYear: null });
+    await t.flush();
+    t.wa.sent = [];
+    await t.bot.handleText({ fromJid: LID, text: "Name: Someone Else\nAndrew ID: aali\nGraduation year: 2027" });
+    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "NEEDS_REVIEW", name: "Ahmed Ali", andrewId: "aali", gradYear: 2027 });
+    expect(t.repo.listEvents(app.id).at(-1)).toMatchObject({ action: "reply_completed", detail: "Filled in: andrewId, gradYear" });
+    await t.flush();
+    expect(t.wa.sent).toHaveLength(0);
+  });
+
+  it("re-asks for the Andrew ID when given a student ID number, and never stores the number", async () => {
+    const { t, app } = await waiting();
+    await t.bot.handleText({ fromJid: LID, text: "Name: Ahmed Ali\nID: 1002475325\nGraduation year: 2027" });
+    const stored = t.repo.getApplication(app.id)!;
+    expect(stored).toMatchObject({ state: "WAITING_REPLY", reaskCount: 1, andrewId: null, name: "Ahmed Ali", gradYear: 2027 });
+    expect(stored.rawReply).not.toContain("1002475325");
+    await t.flush();
+    expect(t.wa.sent[0]?.text).toContain("Sorry, I couldn't read your Andrew ID.");
+    expect(t.wa.sent[0]?.text).toContain("Andrew ID (the part before @andrew.cmu.edu):");
   });
 
   it("caps the stored reply at 1000 characters", async () => {
