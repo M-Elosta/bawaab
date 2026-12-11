@@ -33,4 +33,5 @@ Use Node 24 or newer. Node runs the `.ts` files directly (type stripping), so th
 - `npm test`: run the unit tests (vitest)
 - `npm run typecheck`: check types with `tsc` (no output files)
 - `npm run list-groups`: print the bot's groups and their JIDs (stop the bot first: two programs on one login kick each other out)
+- `npm run log-events`: print every raw Baileys event (secrets hidden), to see what WhatsApp sends. Stop the bot first.
 - `LOG_LEVEL=debug`: more logs (env var, default `info`)

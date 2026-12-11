@@ -13,7 +13,8 @@
     "start": "node --env-file-if-exists=.env src/index.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "list-groups": "node --env-file-if-exists=.env scripts/list-groups.ts"
+    "list-groups": "node --env-file-if-exists=.env scripts/list-groups.ts",
+    "log-events": "node --env-file-if-exists=.env scripts/log-events.ts"
   },
   "dependencies": {
     "baileys": "7.0.2",
