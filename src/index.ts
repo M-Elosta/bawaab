@@ -1,4 +1,4 @@
-// Boot: config, data folder, database, bot, outbox worker.
+// Boot: config, data folder, database, bot, outbox worker, dashboard.
 import { Bot } from "./bot/handlers.ts";
 import { OutboxWorker } from "./bot/outbox.ts";
 import { BaileysWhatsApp } from "./bot/whatsapp-baileys.ts";
@@ -7,6 +7,7 @@ import { openDb } from "./db/connection.ts";
 import { Repo } from "./db/queries.ts";
 import { createLogger } from "./logger.ts";
 import { AUTH_DIR, DB_PATH, ensureDataDirs } from "./paths.ts";
+import { createApp, startServer } from "./web/server.ts";
 
 let config: Config;
 try {
@@ -49,12 +50,15 @@ bot = new Bot({ repo, wa, config, logger });
 const outbox = new OutboxWorker({ repo, wa, config, logger });
 void outbox.run();
 
+const server = startServer(createApp({ repo, bot, wa, config, logger }), config.HOST, config.PORT, logger);
+
 await wa.start();
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     logger.info(`${signal} received, shutting down`);
     outbox.stop();
+    server.close();
     void wa.stop().finally(() => {
       repo.db.close();
       process.exit(0);

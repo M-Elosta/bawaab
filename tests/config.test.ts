@@ -88,6 +88,19 @@ describe("parseConfig", () => {
     expect(msg).toContain("REMINDER_AFTER_HOURS:");
   });
 
+  it("requires {ANDREW_ID} in the directory URL template", () => {
+    expect(errorOf({ ...valid, DIRECTORY_LOOKUP_URL: "https://directory.example.edu/search" })).toContain("{ANDREW_ID}");
+    expect(parseConfig({ ...valid, DIRECTORY_LOOKUP_URL: "https://directory.example.edu/?q={ANDREW_ID}" }).DIRECTORY_LOOKUP_URL).toContain(
+      "{ANDREW_ID}",
+    );
+  });
+
+  it("listens on 127.0.0.1 unless HOST says otherwise", () => {
+    expect(parseConfig(valid).HOST).toBe("127.0.0.1");
+    expect(parseConfig({ ...valid, HOST: "0.0.0.0" }).HOST).toBe("0.0.0.0");
+    expect(errorOf({ ...valid, HOST: "my server" })).toContain("HOST:");
+  });
+
   it("rejects bad URLs and unknown time zones", () => {
     expect(errorOf({ ...valid, DASHBOARD_URL: "not a url" })).toContain("DASHBOARD_URL:");
     expect(errorOf({ ...valid, DIRECTORY_LOOKUP_URL: "javascript:alert(1)" })).toContain("DIRECTORY_LOOKUP_URL:");

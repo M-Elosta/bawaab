@@ -28,7 +28,10 @@ const schema = z
       .string({ error: "is required" })
       .regex(/^\d{8,15}$/, { error: "must be digits only, with country code, e.g. 97412345678" }),
     DASHBOARD_URL: z.url({ protocol: /^https?$/, error: "must be a full http(s) URL" }),
-    DIRECTORY_LOOKUP_URL: z.url({ protocol: /^https?$/, error: "must be a full http(s) URL or blank" }).optional(),
+    DIRECTORY_LOOKUP_URL: z
+      .url({ protocol: /^https?$/, error: "must be a full http(s) URL or blank" })
+      .refine((u) => u.includes("{ANDREW_ID}"), { error: "must contain {ANDREW_ID} where the Andrew ID goes" })
+      .optional(),
     LAT: z.coerce.number({ error: "must be a number" }).min(-90).max(90).default(25.2854),
     LNG: z.coerce.number({ error: "must be a number" }).min(-180).max(180).default(51.531),
     FAJR_OFFSET_MINUTES: int(-120, 120).default(0),
@@ -39,6 +42,8 @@ const schema = z
     SEND_DELAY_MIN_SEC: int(0, 3600).default(20),
     SEND_DELAY_MAX_SEC: int(0, 3600).default(90),
     PORT: int(1, 65535).default(8080),
+    // Address the dashboard listens on. Keep 127.0.0.1; Docker sets 0.0.0.0 inside the container.
+    HOST: z.union([z.ipv4(), z.literal("localhost")], { error: "must be an IP address like 127.0.0.1" }).default("127.0.0.1"),
     TZ: z.string().refine(isTimeZone, { error: "must be a time zone name like Asia/Qatar" }).default("Asia/Qatar"),
   })
   .refine((c) => c.SEND_DELAY_MIN_SEC <= c.SEND_DELAY_MAX_SEC, {
@@ -87,7 +92,7 @@ export function formatConfigSummary(c: Config): string {
     "Bawwab config:",
     `  group:        ${c.GROUP_NAME} (${c.GROUP_JID})`,
     `  admin phone:  ${maskPhone(c.ADMIN_PHONE)}`,
-    `  dashboard:    ${c.DASHBOARD_URL} (served on 127.0.0.1:${c.PORT})`,
+    `  dashboard:    ${c.DASHBOARD_URL} (served on ${c.HOST}:${c.PORT})`,
     `  directory:    ${c.DIRECTORY_LOOKUP_URL ?? "(not set)"}`,
     `  fajr:         lat ${c.LAT}, lng ${c.LNG}, offset ${c.FAJR_OFFSET_MINUTES} min, shown in ${c.TZ}`,
     `  timing:       reminder after ${c.REMINDER_AFTER_HOURS}h, expire after ${c.REPLY_DEADLINE_HOURS}h, wipe after ${c.RETENTION_DAYS} days`,
