@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # No install scripts are needed (better-sqlite3 ships prebuilt binaries).
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
