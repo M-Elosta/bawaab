@@ -12,6 +12,7 @@ import { DEFAULT_TEXTS, renderText, type GroupTexts } from "../core/texts.ts";
 import {
   normalizeJid,
   phoneFromPnJid,
+  phoneToJid,
   type IncomingText,
   type JoinRequestEvent,
   type ParticipantsAddedEvent,
@@ -22,7 +23,7 @@ import {
 export interface BotDeps {
   repo: Repo;
   wa: WhatsApp;
-  config: Pick<Config, "TZ">;
+  config: Pick<Config, "TZ"> & Partial<Pick<Config, "ADMIN_PHONE" | "DASHBOARD_URL">>;
   /** Group, timing and form settings. Read on every use: they can change. */
   settings: BotSettings;
   /** Random numbers for the delays (tests pass a fixed one). */
@@ -314,7 +315,16 @@ export class Bot {
       fields: update,
     });
     this.deps.logger.info({ applicationId: app.id, fieldsRead: found }, "moved to review");
+    this.notifyAdmin(app.id);
     return true;
+  }
+
+  /** Optional instant WhatsApp to the admin. Only the applicant's number, never their text. */
+  private notifyAdmin(applicationId: number): void {
+    const { settings, config, repo } = this.deps;
+    if (!settings.notifyAdminOnReview?.() || !config.ADMIN_PHONE) return;
+    const link = config.DASHBOARD_URL ? ` ${config.DASHBOARD_URL.replace(/\/$/, "")}/applications/${applicationId}` : "";
+    repo.enqueue({ kind: "alert", toJid: phoneToJid(config.ADMIN_PHONE), body: `Bawwab: Applicant #${applicationId} is waiting for review.${link}`, applicationId: null });
   }
 
   /** Answers plus the name / Andrew ID / year columns derived from them. */

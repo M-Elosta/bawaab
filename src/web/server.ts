@@ -24,6 +24,16 @@ import {
   type State,
 } from "../core/states.ts";
 import { addDays, localYear } from "../core/time.ts";
+import { toCsv } from "../core/csv.ts";
+import {
+  BLACKLIST_CSV_HEADER,
+  BLACKLIST_FORMAT,
+  parseImportFile,
+  SETTINGS_FORMAT,
+  type ImportedBlacklistEntry,
+  type ImportedSettings,
+} from "../core/importing.ts";
+import { decisionsWarningPage, exportPage, importPreviewPage } from "./views-data.ts";
 import { nearBlacklist, reviewWarnings } from "../core/checks.ts";
 import { randomBytes } from "node:crypto";
 import { WIPED } from "../db/queries.ts";
@@ -193,7 +203,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     }
     return next();
   };
-  for (const path of ["/whatsapp", "/whatsapp/*", "/settings", "/settings/*"]) app.use(path, userOnly);
+  for (const path of ["/whatsapp", "/whatsapp/*", "/settings", "/settings/*", "/export", "/export/*", "/import", "/import/*"]) app.use(path, userOnly);
 
   app.get("/login", (c) => {
     const token = getCookie(c, SESSION_COOKIE);
@@ -570,7 +580,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
           waiting: repo.countUnsent(MAX_SEND_ATTEMPTS),
           failed: repo.countFailed(MAX_SEND_ATTEMPTS),
           sentToday: sentTodayCount(repo, config.TZ),
-          maxPerDay: config.MAX_MESSAGES_PER_DAY,
+          maxPerDay: settings.dailyCap(),
+          warmupDay: settings.warmupDay(),
         },
         daily: {
           todaysFajr: formatLocal(todays.toISOString(), config.TZ),
@@ -651,6 +662,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
         groupsError: error,
         agentMayReject: perms().agentMayReject,
         timing: settings.timing(),
+        alertUrl: settings.alertUrl(),
+        notifyAdminOnReview: settings.notifyAdminOnReview(),
+        warmup: { enabled: settings.warmupEnabled(), day: settings.warmupDay(), cap: settings.dailyCap() },
         ...extra,
       }),
       status,
@@ -744,11 +758,163 @@ export function createApp(deps: WebDeps): Hono<Env> {
     return c.redirect("/settings?done=timing", 303);
   });
 
+  app.post("/settings/alerts", async (c) => {
+    const body = await c.req.parseBody();
+    const url = str(body.alert_url, 500);
+    if (url) {
+      let ok = false;
+      try {
+        ok = ["https:", "http:"].includes(new URL(url).protocol);
+      } catch {
+        ok = false;
+      }
+      if (!ok) return showSettings(c, { error: "The alert URL must start with https:// (or http://)." }, 400);
+    }
+    settings.setAlertUrl(url || undefined);
+    settings.setNotifyAdminOnReview(body.notify_review === "1");
+    repo.addEvent(null, "user", "settings_changed", `Alerts ${url ? "on" : "off"}; WhatsApp on review ${body.notify_review === "1" ? "on" : "off"}`);
+    return c.redirect("/settings?done=saved", 303);
+  });
+
+  app.post("/settings/warmup", async (c) => {
+    const body = await c.req.parseBody();
+    settings.setWarmupEnabled(body.enabled === "1");
+    if (body.start_now === "1") settings.startWarmup();
+    repo.addEvent(null, "user", "settings_changed", `Warm-up ${body.enabled === "1" ? "on" : "off"}${body.start_now === "1" ? ", started now" : ""}`);
+    return c.redirect("/settings?done=saved", 303);
+  });
+
   app.post("/settings/agent", async (c) => {
     const on = (await c.req.parseBody()).agent_may_reject === "1";
     repo.setMeta("agent_may_reject", on ? "1" : "0");
     repo.addEvent(null, "user", "settings_changed", `AI agent may reject: ${on ? "yes" : "no"}`);
     return c.redirect("/settings?done=saved", 303);
+  });
+
+  // ── Export and import (user only) ─────────────────────────────────────────
+
+  const today = () => localDate(repo.now(), config.TZ);
+  const download = (c: Context<Env>, filename: string, type: string, body: string) => {
+    c.header("Content-Type", `${type}; charset=utf-8`);
+    c.header("Content-Disposition", `attachment; filename="${filename}"`);
+    return c.body(body);
+  };
+
+  app.get("/export", (c) => c.html(exportPage(ctx(c))));
+
+  app.get("/export/blacklist.csv", (c) =>
+    download(
+      c,
+      `bawwab-blacklist-${today()}.csv`,
+      "text/csv",
+      toCsv(BLACKLIST_CSV_HEADER, repo.listBlacklist().map((e) => [e.kind, e.value, e.groupJid ?? "", e.reason ?? "", e.createdAt])),
+    ),
+  );
+
+  app.get("/export/blacklist.json", (c) =>
+    download(
+      c,
+      `bawwab-blacklist-${today()}.json`,
+      "application/json",
+      JSON.stringify(
+        {
+          format: BLACKLIST_FORMAT,
+          version: 1,
+          exportedAt: repo.now().toISOString(),
+          entries: repo.listBlacklist().map((e) => ({ kind: e.kind, value: e.value, groupJid: e.groupJid, reason: e.reason, createdAt: e.createdAt })),
+        },
+        null,
+        2,
+      ),
+    ),
+  );
+
+  app.get("/export/settings.json", (c) =>
+    download(
+      c,
+      `bawwab-settings-${today()}.json`,
+      "application/json",
+      JSON.stringify(
+        {
+          format: SETTINGS_FORMAT,
+          version: 1,
+          exportedAt: repo.now().toISOString(),
+          groups: settings.groups.list().map((g) => ({ jid: g.jid, enabled: g.enabled, name: g.name, form: g.form, texts: g.texts })),
+          timing: settings.timing(),
+          agentMayReject: perms().agentMayReject,
+        },
+        null,
+        2,
+      ),
+    ),
+  );
+
+  app.get("/export/decisions", (c) => c.html(decisionsWarningPage(ctx(c))));
+
+  app.get("/export/decisions.csv", (c) => {
+    if (c.req.query("ok") !== "1") return c.redirect("/export/decisions", 303);
+    repo.addEvent(null, "user", "export", "Decisions CSV downloaded (contains personal data)");
+    return download(
+      c,
+      `bawwab-decisions-${today()}.csv`,
+      "text/csv",
+      toCsv(
+        ["applicant", "group_jid", "group_name", "state", "requested_at", "decided_at", "decided_by", "name", "andrew_id", "grad_year", "phone"],
+        repo.listDecided().map((a) => [a.id, a.groupJid, groupName(a.groupJid), a.state, a.requestedAt, a.decidedAt, a.decidedBy, a.name, a.andrewId, a.gradYear, a.phone]),
+      ),
+    );
+  });
+
+  app.post("/import", async (c) => {
+    const body = await c.req.parseBody();
+    const file = body.file;
+    if (!(file instanceof File) || file.size === 0) return c.html(exportPage(ctx(c), { error: "Choose a file to import." }), 400);
+    if (file.size > 2_000_000) return c.html(exportPage(ctx(c), { error: "That file is too big (more than 2 MB)." }), 400);
+    const parsed = parseImportFile(await file.text());
+    if (parsed.kind === "error") return c.html(exportPage(ctx(c), { error: parsed.error }), 400);
+    if (parsed.kind === "blacklist") {
+      const existing = new Set(repo.listBlacklist().map((e) => `${e.kind}:${e.value}`));
+      const seen = new Set<string>();
+      const fresh = parsed.entries.filter((e) => {
+        const key = `${e.kind}:${e.value}`;
+        if (existing.has(key) || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const id = repo.addPendingImport("blacklist", fresh);
+      return c.html(importPreviewPage(ctx(c), { id, kind: "blacklist", fresh, duplicates: parsed.entries.length - fresh.length, skipped: parsed.skipped }));
+    }
+    const known = new Set(settings.groups.list().map((g) => g.jid));
+    const id = repo.addPendingImport("settings", parsed.settings);
+    return c.html(
+      importPreviewPage(ctx(c), {
+        id,
+        kind: "settings",
+        added: parsed.settings.groups.filter((g) => !known.has(g.jid)),
+        updated: parsed.settings.groups.filter((g) => known.has(g.jid)),
+        timing: !!parsed.settings.timing,
+        agent: parsed.settings.agentMayReject,
+        skipped: parsed.skipped,
+      }),
+    );
+  });
+
+  app.post("/import/:id/apply", (c) => {
+    const id = parseId(c.req.param("id"));
+    const pending = id === undefined ? undefined : repo.takePendingImport(id);
+    if (!pending) return c.html(exportPage(ctx(c), { error: "That import is gone (already done, or older than a day). Upload the file again." }), 409);
+    if (pending.kind === "blacklist") {
+      let added = 0;
+      for (const e of pending.payload as ImportedBlacklistEntry[]) if (repo.addBlacklist(e.kind, e.value, e.reason, e.groupJid)) added++;
+      repo.addEvent(null, "user", "import", `Blacklist import: ${added} entr${added === 1 ? "y" : "ies"} added`);
+      return c.html(exportPage(ctx(c), { notice: `Imported: ${added} blacklist entr${added === 1 ? "y" : "ies"} added.` }));
+    }
+    const imported = pending.payload as ImportedSettings;
+    for (const g of imported.groups) settings.groups.save(g.jid, { enabled: g.enabled, name: g.name, form: g.form, texts: g.texts });
+    if (imported.timing) settings.setTiming(imported.timing);
+    if (imported.agentMayReject !== undefined) repo.setMeta("agent_may_reject", imported.agentMayReject ? "1" : "0");
+    repo.addEvent(null, "user", "import", `Settings import: ${imported.groups.length} group(s)${imported.timing ? ", timing" : ""}`);
+    return c.html(exportPage(ctx(c), { notice: `Imported: ${imported.groups.length} group(s)${imported.timing ? " and the timing" : ""}.` }));
   });
 
   return app;

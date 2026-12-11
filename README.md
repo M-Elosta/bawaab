@@ -121,6 +121,9 @@ Thank you, we received your details. We'll review your request soon.
 - Notices approvals and rejections done by an admin inside WhatsApp, and requests the applicant withdrew.
 - Safe sending: one message at a time, a random pause between messages, and a daily cap. Queued messages survive a restart and are never sent twice.
 - Daily job after Fajr with catch-up if the server was off, plus a WhatsApp summary for the owner.
+- Alerts to an ntfy topic or any webhook: WhatsApp disconnected for more than 10 minutes, logged out, a group lost its admin or approval setting, messages failing. Optionally, a WhatsApp message to the owner each time someone reaches Needs review.
+- Warm-up for a new number: the daily cap starts at 20 and rises to the normal cap over 14 days.
+- Export the blacklist (CSV or JSON) and the settings (JSON), and import them on a new server with a preview before anything changes. An optional decisions CSV comes with a personal-data warning.
 - Status page: WhatsApp connection, the guarded group's health (bot is admin, approval on), the send queue and the next daily run.
 - Link WhatsApp from the dashboard by scanning a QR code on the page (or with a pairing code), and unlink, without touching the server.
 - Several groups at once, each switched on or off, with its own name, form fields and message texts. One person asking to join two groups gets one form, and their reply counts for both. Blacklist entries apply to every group or to one.

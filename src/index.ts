@@ -8,6 +8,7 @@ import { Repo } from "./db/queries.ts";
 import { createLogger } from "./logger.ts";
 import { AUTH_DIR, DB_PATH, ensureDataDirs } from "./paths.ts";
 import { DailyScheduler } from "./scheduler/daily.ts";
+import { AlertMonitor } from "./alerts.ts";
 import { Settings } from "./settings.ts";
 import { createApp, startServer } from "./web/server.ts";
 
@@ -29,6 +30,7 @@ const repo = new Repo(openDb(DB_PATH));
 logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "database ready");
 
 let bot: Bot | undefined;
+let settings: Settings | undefined;
 let reconciledAtStartup = false;
 
 const wa = new BaileysWhatsApp({
@@ -38,6 +40,8 @@ const wa = new BaileysWhatsApp({
   events: {
     onJoinRequest: (event) => bot?.handleJoinRequest(event),
     onParticipantsAdded: (event) => bot?.handleParticipantsAdded(event),
+    // A freshly linked number starts its warm-up (low daily cap, rising over 14 days).
+    onNewLink: () => settings?.startWarmup(),
     onText: (message) => bot?.handleText(message),
     async onConnected() {
       if (!reconciledAtStartup && bot) {
@@ -47,7 +51,7 @@ const wa = new BaileysWhatsApp({
     },
   },
 });
-const settings = new Settings(repo, config);
+settings = new Settings(repo, config);
 logger.info({ groups: settings.groups.enabled().map((g) => g.jid) }, "enabled groups");
 bot = new Bot({ repo, wa, config, settings, logger });
 
@@ -58,6 +62,9 @@ void outbox.run();
 const quietTimer = setInterval(() => {
   bot?.processQuiet().catch((err: unknown) => logger.error({ err }, "quiet-period check failed"));
 }, 15_000);
+
+const alerts = new AlertMonitor({ repo, wa, settings, logger });
+alerts.start();
 
 const daily = new DailyScheduler({ repo, bot, wa, config, settings, logger });
 daily.start();
@@ -72,6 +79,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     outbox.stop();
     clearInterval(quietTimer);
     daily.stop();
+    alerts.stop();
     server.close();
     void wa.stop().finally(() => {
       repo.db.close();

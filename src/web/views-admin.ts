@@ -63,7 +63,7 @@ export interface StatusData {
   link: LinkStatus;
   linkedNumber: string | undefined;
   groups: GroupHealth[];
-  outbox: { waiting: number; failed: number; sentToday: number; maxPerDay: number };
+  outbox: { waiting: number; failed: number; sentToday: number; maxPerDay: number; warmupDay?: number | undefined };
   daily: { todaysFajr: string; lastRun: string | undefined; nextRun: string | "due" };
 }
 
@@ -107,7 +107,7 @@ ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are scre
 <h2>Outbox</h2>
 <dl class="fields">
   <dt>Messages waiting</dt><dd>${d.outbox.waiting}</dd>
-  <dt>Sent today</dt><dd>${d.outbox.sentToday} of ${d.outbox.maxPerDay}</dd>
+  <dt>Sent today</dt><dd>${d.outbox.sentToday} of ${d.outbox.maxPerDay}${d.outbox.warmupDay ? ` (warm-up day ${d.outbox.warmupDay} of 14)` : ""}</dd>
   <dt>Failed (gave up)</dt><dd>${d.outbox.failed}</dd>
 </dl>
 
@@ -237,6 +237,9 @@ export function settingsPage(
     error?: string | undefined;
     agentMayReject: boolean;
     timing: Timing;
+    alertUrl: string | undefined;
+    notifyAdminOnReview: boolean;
+    warmup: { enabled: boolean; day: number | undefined; cap: number };
   },
 ): Html {
   return layout(
@@ -272,6 +275,23 @@ ${
 <p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>`
 }
 ${timingSection(d.timing)}
+<h2>Warm-up for a new number</h2>
+<p>${d.warmup.day ? `Warming up: day ${d.warmup.day} of 14, today's cap is ${d.warmup.cap} messages.` : "Not warming up now."}</p>
+<form method="post" action="/settings/warmup">
+  <p><label><input type="checkbox" name="enabled" value="1" ${d.warmup.enabled ? html`checked` : ""}> After a new phone is linked, start the daily cap at 20 and raise it to the normal cap over 14 days</label></p>
+  <p><label><input type="checkbox" name="start_now" value="1"> Start a warm-up now</label></p>
+  <p><button type="submit">Save warm-up</button></p>
+</form>
+<h2>Alerts</h2>
+<form method="post" action="/settings/alerts">
+  <label for="alert_url">Alert URL: an ntfy topic (like https://ntfy.sh/your-secret-topic) or any webhook. Leave empty for no alerts.</label>
+  <input id="alert_url" name="alert_url" type="url" maxlength="500" value="${d.alertUrl ?? ""}">
+  <p><small>Sent when WhatsApp is disconnected for more than 10 minutes, when it logs the bot out, when a group loses its admin or approval setting, and when messages fail to send. Each alert is sent once until it clears. The alert text never contains applicant details.</small></p>
+  <p><label><input type="checkbox" name="notify_review" value="1" ${d.notifyAdminOnReview ? html`checked` : ""}> Also send me (ADMIN_PHONE) a WhatsApp message each time someone reaches Needs review</label></p>
+  <p><button type="submit">Save alerts</button></p>
+</form>
+<h2>Export and import</h2>
+<p><a href="/export">Export or import the blacklist and settings</a> (for moving to a new server)</p>
 <h2>AI agent</h2>
 <form method="post" action="/settings/agent">
   <p><label><input type="checkbox" name="agent_may_reject" value="1" ${d.agentMayReject ? html`checked` : ""}> The AI agent may reject applicants</label></p>

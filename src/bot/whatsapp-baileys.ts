@@ -235,6 +235,7 @@ export class BaileysWhatsApp implements WhatsApp {
           this.setState("waiting_for_link", { qr: update.qr });
           this.showQr(update.qr);
         }
+        if (update.isNewLogin) await this.safely("onNewLink", () => this.opts.events?.onNewLink?.());
         if (update.connection === "open") {
           this.connected = true;
           this.failedAttempts = 0;

@@ -594,6 +594,27 @@ export class Repo {
     return this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(this.nowIso()).changes;
   }
 
+  // ── Imports waiting for confirmation ─────────────────────────────────────
+
+  addPendingImport(kind: "blacklist" | "settings", payload: unknown): number {
+    this.db.prepare("DELETE FROM pending_imports WHERE created_at < ?").run(new Date(this.now().getTime() - 86_400_000).toISOString());
+    return Number(
+      this.db.prepare("INSERT INTO pending_imports (kind, payload, created_at) VALUES (?, ?, ?)").run(kind, JSON.stringify(payload), this.nowIso()).lastInsertRowid,
+    );
+  }
+
+  takePendingImport(id: number): { kind: "blacklist" | "settings"; payload: unknown } | undefined {
+    const row = this.db.prepare("SELECT kind, payload FROM pending_imports WHERE id = ?").get(id) as { kind: "blacklist" | "settings"; payload: string } | undefined;
+    if (!row) return undefined;
+    this.db.prepare("DELETE FROM pending_imports WHERE id = ?").run(id);
+    return { kind: row.kind, payload: JSON.parse(row.payload) };
+  }
+
+  /** Decided applications, for the decisions export. */
+  listDecided(): Application[] {
+    return (this.db.prepare("SELECT * FROM applications WHERE decided_at IS NOT NULL ORDER BY decided_at, id").all() as Row[]).map(toApplication);
+  }
+
   // ── Meta ─────────────────────────────────────────────────────────────────
 
   getMeta(key: string): string | undefined {

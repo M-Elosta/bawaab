@@ -70,6 +70,8 @@ export interface WhatsAppEvents {
   onText(message: IncomingText): void | Promise<void>;
   onParticipantsAdded(event: ParticipantsAddedEvent): void | Promise<void>;
   onConnected(): void | Promise<void>;
+  /** A phone was freshly linked (new login), not just reconnected. */
+  onNewLink?(): void | Promise<void>;
 }
 
 export interface WhatsApp {
