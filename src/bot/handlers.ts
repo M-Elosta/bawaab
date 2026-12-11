@@ -1,13 +1,16 @@
 // What the bot does when something happens in WhatsApp.
 // All WhatsApp access goes through the WhatsApp interface, so this is tested with the fake.
 import type { Config } from "../config.ts";
+import { capRawReply, describeFields, FIELDS, MAX_REASKS, parseReply, type Field } from "../core/parser.ts";
 import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
+import { localYear } from "../core/time.ts";
 import { TransitionError, type Application, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
-import { introMessage } from "./messages.ts";
+import { introMessage, reaskMessage, RECEIVED_MESSAGE } from "./messages.ts";
 import {
   normalizeJid,
   phoneFromPnJid,
+  type IncomingText,
   type JoinRequestEvent,
   type ParticipantsAddedEvent,
   type Person,
@@ -148,6 +151,59 @@ export class Bot {
     return this.safeTransition(app.id, "CANCELLED", "whatsapp", "handled_in_whatsapp", "The request was handled inside WhatsApp (rejected by an admin, or gone)")
       ? "cancelled"
       : "unchanged";
+  }
+
+  // ── Private messages (replies) ───────────────────────────────────────────
+
+  /**
+   * A private text message. Only replies from people whose application is
+   * WAITING_REPLY are used; everything else is ignored.
+   */
+  async handleText(msg: IncomingText): Promise<void> {
+    const { repo, wa, config, logger } = this.deps;
+    const own = wa.ownJids().map(normalizeJid);
+    if (own.includes(normalizeJid(msg.fromJid))) return;
+
+    const phone = phoneFromPnJid(msg.altJid) ?? phoneFromPnJid(msg.fromJid);
+    const app = repo.findOpenApplication([msg.fromJid, msg.altJid], phone);
+    if (!app || app.state !== "WAITING_REPLY" || this.inFlight.has(app.id)) return;
+    if (!app.phone && phone) repo.updateApplication(app.id, { phone });
+
+    const parsed = parseReply(msg.text, localYear(repo.now(), config.TZ));
+    // Keep valid fields from earlier replies, so people can fix just what was wrong.
+    const name = parsed.name ?? app.name;
+    const andrewId = parsed.andrewId ?? app.andrewId;
+    const gradYear = parsed.gradYear ?? app.gradYear;
+    const have: Record<Field, unknown> = { name, andrewId, gradYear };
+    const missing = FIELDS.filter((f) => have[f] === null || have[f] === undefined);
+    const fields = { name, andrewId, gradYear, rawReply: capRawReply(msg.text), repliedAt: repo.now().toISOString() };
+
+    const blacklisted = repo.findBlacklisted({ phone: phone ?? app.phone, andrewId });
+    if (blacklisted) {
+      repo.updateApplication(app.id, fields);
+      const result = await this.decide(app.id, "reject", "REJECTED", {
+        actor: "bot",
+        action: "blacklisted",
+        detail: `Blacklisted ${blacklisted.kind === "phone" ? "phone" : "Andrew ID"} (${blacklisted.reason ?? "no reason given"}). Rejected without a message.`,
+      });
+      if (!result.ok) logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
+      return;
+    }
+
+    if (missing.length > 0 && app.reaskCount < MAX_REASKS) {
+      repo.updateApplication(app.id, { ...fields, reaskCount: app.reaskCount + 1 });
+      repo.enqueue({ kind: "reask", toJid: msg.fromJid, body: reaskMessage(describeFields(missing)), applicationId: app.id });
+      repo.addEvent(app.id, "bot", "reask", `Could not read: ${missing.join(", ")}. Re-ask ${app.reaskCount + 1} of ${MAX_REASKS} queued.`);
+      return;
+    }
+
+    const detail =
+      missing.length === 0
+        ? "Valid reply received"
+        : `Reply still incomplete after ${MAX_REASKS} re-asks (missing: ${missing.join(", ")}). Moved to review so a human can look.`;
+    repo.transition(app.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", detail, fields });
+    repo.enqueue({ kind: "received", toJid: msg.fromJid, body: RECEIVED_MESSAGE, applicationId: app.id });
+    logger.info({ applicationId: app.id, complete: missing.length === 0 }, "reply received");
   }
 
   // ── People added to the group ────────────────────────────────────────────

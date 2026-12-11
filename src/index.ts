@@ -35,7 +35,7 @@ const wa = new BaileysWhatsApp({
   events: {
     onJoinRequest: (event) => bot?.handleJoinRequest(event),
     onParticipantsAdded: (event) => bot?.handleParticipantsAdded(event),
-    onText: () => undefined, // Milestone 4
+    onText: (message) => bot?.handleText(message),
     async onConnected() {
       if (!reconciledAtStartup && bot) {
         reconciledAtStartup = true;
