@@ -1,6 +1,7 @@
 // Reads settings from environment variables (.env) and checks them with zod.
 // parseConfig is pure (no I/O) so it can be unit tested.
 import { z } from "zod";
+import { PASSWORD_HASH_PATTERN } from "./web/auth.ts";
 
 const int = (min: number, max: number) =>
   z.coerce
@@ -23,6 +24,14 @@ const schema = z
     // Optional first-run defaults. The group is normally chosen in the dashboard (/settings).
     GROUP_JID: z.string().regex(/^\d+(-\d+)?@g\.us$/, { error: "must look like 120363000000000000@g.us" }).optional(),
     GROUP_NAME: z.string().max(100, { error: "must be at most 100 characters" }).optional(),
+    // Dashboard passwords, as hashes made with `npm run hash-password`. Never the plain password.
+    USER_PASSWORD_HASH: z
+      .string({ error: "is required: run `npm run hash-password` and paste the result here" })
+      .regex(PASSWORD_HASH_PATTERN, { error: "must be a hash made with `npm run hash-password` (starts with scrypt:)" }),
+    AGENT_PASSWORD_HASH: z
+      .string()
+      .regex(PASSWORD_HASH_PATTERN, { error: "must be a hash made with `npm run hash-password` (starts with scrypt:)" })
+      .optional(),
     ADMIN_PHONE: z
       .string({ error: "is required" })
       .regex(/^\d{8,15}$/, { error: "must be digits only, with country code, e.g. 97412345678" }),
@@ -91,6 +100,7 @@ export function formatConfigSummary(c: Config): string {
     "Bawwab config:",
     `  group (.env): ${c.GROUP_JID ? `${c.GROUP_NAME ?? "(no name)"} (${c.GROUP_JID})` : "not set"}. The dashboard's /settings page overrides this.`,
     `  admin phone:  ${maskPhone(c.ADMIN_PHONE)}`,
+    `  logins:       user${c.AGENT_PASSWORD_HASH ? " and AI agent" : " only (no AGENT_PASSWORD_HASH)"}`,
     `  dashboard:    ${c.DASHBOARD_URL} (served on ${c.HOST}:${c.PORT})`,
     `  directory:    ${c.DIRECTORY_LOOKUP_URL ?? "(not set)"}`,
     `  fajr:         lat ${c.LAT}, lng ${c.LNG}, offset ${c.FAJR_OFFSET_MINUTES} min, shown in ${c.TZ}`,

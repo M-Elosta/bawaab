@@ -266,6 +266,8 @@ Done when: Claude approves only the clean match, flags the rest with sensible no
 Security: `/whatsapp` and `/settings` are Mo-only (`REVIEW.md` tells Claude in Chrome never to open them). Same rules as the rest: confirm pages, CSRF check, no browser dialogs, everything escaped. Auth keys are never shown or logged.
 Done when: tests pass with the fake WhatsApp (status states, link/unlink, pairing code request, group switch); Mo unlinks and re-links from the dashboard by scanning the web QR; switching the guarded group in `/settings` makes the bot screen the new group.
 
+M10 to M15 (accounts and roles, conversations, multiple groups, the review page, export and alerts, publishing) are in [`ROADMAP.md`](ROADMAP.md).
+
 Only after M8: repo goes public. Check `git log -p` for anything secret first. Git history keeps deleted files forever.
 
 ## 13. Not in v1

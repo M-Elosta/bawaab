@@ -13,7 +13,7 @@ function withApp(env: Record<string, string> = {}) {
     { jid: GROUP, name: "Test Group", size: 40, botIsAdmin: true, approvalRequired: true },
     { jid: NEW_GROUP, name: "New Group", size: 12, botIsAdmin: false, approvalRequired: false },
   ];
-  const app = createApp({ repo: t.repo, bot: t.bot, wa: t.wa, settings: t.settings, config: t.config, logger: t.logger });
+  const app = t.web();
   const get = async (path: string) => {
     const res = await app.request(path);
     return { status: res.status, body: await res.text(), headers: res.headers };
@@ -242,7 +242,7 @@ describe("after a group switch", () => {
 
   it("decides an old application in its own group", async () => {
     const { t, old } = await switched();
-    const result = await t.bot.decide(old.id, "reject", "REJECTED", { actor: "mo", action: "rejected" });
+    const result = await t.bot.decide(old.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(result.ok).toBe(true);
     expect(t.wa.updates.at(-1)).toMatchObject({ groupJid: GROUP, requesterJid: LID });
   });

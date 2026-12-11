@@ -46,7 +46,7 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
     const result = await bot.decide(app.id, "reject", "REJECTED", {
       actor: "bot",
       action: "blacklisted",
-      detail: `Matches the blacklist (${entry.kind} ${entry.value}). Rejected without a message.`,
+      detail: `Matches a blacklisted ${entry.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
     });
     if (result.ok) blacklisted++;
   }
@@ -86,7 +86,7 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
     {
       newCount: repo.countRequestedSince(lastRunAt),
       needReview: counts.NEEDS_REVIEW,
-      flagged: counts.FLAGGED,
+      needHuman: counts.NEEDS_HUMAN,
       expired,
       waitingForCap: capHitSinceLastRun ? repo.countUnsent(MAX_SEND_ATTEMPTS) : 0,
       failedMessages: repo.countFailed(MAX_SEND_ATTEMPTS),

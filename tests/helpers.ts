@@ -7,6 +7,16 @@ import { openDb } from "../src/db/connection.ts";
 import { Repo } from "../src/db/queries.ts";
 import { createLogger } from "../src/logger.ts";
 import { Settings } from "../src/settings.ts";
+import { hashPassword, hashToken, LoginLimiter } from "../src/web/auth.ts";
+import { createApp } from "../src/web/server.ts";
+import type { Role } from "../src/core/states.ts";
+
+// Cheap hashes (low scrypt cost) so tests stay fast. Real hashes use the default cost.
+export const USER_PASSWORD = "user-password-123";
+export const AGENT_PASSWORD = "agent-password-456";
+const FAST = { N: 1024, r: 8, p: 1 };
+const USER_HASH = hashPassword(USER_PASSWORD, FAST);
+const AGENT_HASH = hashPassword(AGENT_PASSWORD, FAST);
 
 export const GROUP = "120363000000000000@g.us";
 
@@ -17,6 +27,8 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
     GROUP_NAME: "Test Group",
     ADMIN_PHONE: "97499999999",
     DASHBOARD_URL: "https://bawwab.example.ts.net",
+    USER_PASSWORD_HASH: USER_HASH,
+    AGENT_PASSWORD_HASH: AGENT_HASH,
     ...opts.env,
   });
   const repo = new Repo(openDb(":memory:"), () => clock.now);
@@ -39,7 +51,25 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
   const flush = async () => {
     for (let i = 0; i < 100; i++) if ((await outbox.step()) === "idle") break;
   };
-  return { clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush };
+  const limiter = new LoginLimiter(() => clock.now.getTime());
+  const app = createApp({ repo, bot, wa, settings, config, logger, limiter, secureCookies: false });
+  /** The dashboard, signed in as `role` (or not signed in with null). Same API as app.request. */
+  const web = (role: Role | null = "user") => {
+    let cookie: string | undefined;
+    if (role) {
+      const token = `test-token-${role}-${Math.random()}`;
+      repo.createSession(hashToken(token), role, new Date(clock.now.getTime() + 86_400_000).toISOString());
+      cookie = `bawwab_session=${token}`;
+    }
+    return {
+      request: (path: string, init: RequestInit = {}) => {
+        const headers = new Headers(init.headers);
+        if (cookie) headers.set("cookie", cookie);
+        return app.request(path, { ...init, headers });
+      },
+    };
+  };
+  return { clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush, app, web, limiter };
 }
 
 export const HOUR = 3_600_000;

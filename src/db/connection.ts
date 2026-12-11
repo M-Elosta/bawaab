@@ -29,17 +29,27 @@ export function migrate(db: DB, dir = MIGRATIONS_DIR): number {
   const files = readdirSync(dir)
     .filter((f) => /^\d+_.*\.sql$/.test(f))
     .sort();
-  for (const file of files) {
-    const number = Number(file.split("_")[0]);
-    if (number <= version) continue;
-    const sql = readFileSync(join(dir, file), "utf8");
-    db.transaction(() => {
-      db.exec(sql);
-      db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(
-        String(number),
-      );
-    })();
-    version = number;
+  // Some migrations rebuild a table (SQLite can't change a CHECK rule in place).
+  // That needs foreign keys off while it runs; they are checked again afterwards.
+  const fkWasOn = db.pragma("foreign_keys", { simple: true }) === 1;
+  db.pragma("foreign_keys = OFF");
+  try {
+    for (const file of files) {
+      const number = Number(file.split("_")[0]);
+      if (number <= version) continue;
+      const sql = readFileSync(join(dir, file), "utf8");
+      db.transaction(() => {
+        db.exec(sql);
+        const broken = db.pragma("foreign_key_check") as unknown[];
+        if (broken.length > 0) throw new Error(`Migration ${file} broke ${broken.length} foreign key(s)`);
+        db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(
+          String(number),
+        );
+      })();
+      version = number;
+    }
+  } finally {
+    if (fkWasOn) db.pragma("foreign_keys = ON");
   }
   return version;
 }

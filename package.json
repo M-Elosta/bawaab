@@ -16,7 +16,8 @@
     "list-groups": "node --env-file-if-exists=.env scripts/list-groups.ts",
     "log-events": "node --env-file-if-exists=.env scripts/log-events.ts",
     "daily-now": "node --env-file-if-exists=.env scripts/daily-now.ts",
-    "review-demo": "node --env-file-if-exists=.env scripts/review-demo.ts"
+    "review-demo": "node --env-file-if-exists=.env scripts/review-demo.ts",
+    "hash-password": "node scripts/hash-password.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",

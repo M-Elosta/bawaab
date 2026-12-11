@@ -65,7 +65,7 @@ export function statusPage(ctx: PageContext, d: StatusData): Html {
   <dt>Linked number</dt><dd>${d.linkedNumber ?? "not linked"}</dd>
 </dl>
 ${d.link.state !== "connected" ? html`<p class="warning" role="alert">WhatsApp is not connected. Nothing is sent and no requests are handled until it is.</p>` : ""}
-<p><a href="/whatsapp">Manage the WhatsApp link</a></p>
+${ctx.role === "user" ? html`<p><a href="/whatsapp">Manage the WhatsApp link</a></p>` : ""}
 
 <h2>Guarded group</h2>
 <dl class="fields">
@@ -81,7 +81,7 @@ ${d.link.state !== "connected" ? html`<p class="warning" role="alert">WhatsApp i
   <dt>Chosen in</dt><dd>${d.group.source === "dashboard" ? "the dashboard" : d.group.source === "env" ? ".env (first-run default)" : "nowhere yet"}</dd>
 </dl>
 ${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}
-<p><a href="/settings">Change the guarded group</a></p>
+${ctx.role === "user" ? html`<p><a href="/settings">Change the guarded group</a></p>` : ""}
 
 <h2>Outbox</h2>
 <dl class="fields">
@@ -209,7 +209,14 @@ export function whatsappConfirmPage(ctx: PageContext, action: WhatsAppAction, li
 
 export function settingsPage(
   ctx: PageContext,
-  d: { current: GroupCheck; groups: GroupInfo[] | undefined; groupsError?: string | undefined; notice?: string | undefined; error?: string | undefined },
+  d: {
+    current: GroupCheck;
+    groups: GroupInfo[] | undefined;
+    groupsError?: string | undefined;
+    notice?: string | undefined;
+    error?: string | undefined;
+    agentMayReject: boolean;
+  },
 ): Html {
   return layout(
     "Settings",
@@ -246,7 +253,13 @@ ${
 </form>
 <p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>`
     : html`<p class="warning" role="alert">${d.groupsError ?? "Could not load the groups."}</p>`
-}`,
+}
+<h2>AI agent</h2>
+<form method="post" action="/settings/agent">
+  <p><label><input type="checkbox" name="agent_may_reject" value="1" ${d.agentMayReject ? html`checked` : ""}> The AI agent may reject applicants</label></p>
+  <p><small>Off by default: the agent can only approve or mark "Needs a human". Blacklisting always stays with the user.</small></p>
+  <p><button type="submit">Save AI agent setting</button></p>
+</form>`,
   );
 }
 

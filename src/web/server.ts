@@ -1,6 +1,7 @@
 // The dashboard: routes, CSRF check, security headers.
 import { serve, type ServerType } from "@hono/node-server";
 import { Hono, type Context } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Bot } from "../bot/handlers.ts";
 import QRCode from "qrcode";
 import { MAX_SEND_ATTEMPTS, sentTodayCount } from "../bot/outbox.ts";
@@ -11,7 +12,19 @@ import { formatLocal, localDate, nextDate } from "../core/time.ts";
 import { fajrTime, nextDailyRun } from "../scheduler/fajr.ts";
 import type { Settings } from "../settings.ts";
 import { isBlacklistKind, normalizeBlacklistValue } from "../core/blacklist.ts";
-import { availableActions, DASHBOARD_ACTIONS, isDashboardAction, isState, type DashboardAction, type State } from "../core/states.ts";
+import {
+  availableActions,
+  DASHBOARD_ACTIONS,
+  isDashboardAction,
+  isState,
+  roleMay,
+  type DashboardAction,
+  type Permissions,
+  type Role,
+  type State,
+} from "../core/states.ts";
+import { addDays } from "../core/time.ts";
+import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
 import {
@@ -32,6 +45,7 @@ import {
   confirmPage,
   errorPage,
   homePage,
+  loginPage,
   type PageContext,
 } from "./views.ts";
 
@@ -40,9 +54,18 @@ export interface WebDeps {
   bot: Bot;
   wa: WhatsApp;
   settings: Settings;
-  config: Pick<Config, "TZ" | "DIRECTORY_LOOKUP_URL" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY">;
+  config: Pick<
+    Config,
+    "TZ" | "DIRECTORY_LOOKUP_URL" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY" | "USER_PASSWORD_HASH" | "AGENT_PASSWORD_HASH"
+  >;
   logger: Logger;
+  /** Wrong-password slowdown. Tests pass their own. */
+  limiter?: LoginLimiter;
+  /** Set the cookie's Secure flag (default true). */
+  secureCookies?: boolean;
 }
+
+export type Env = { Variables: { role: Role } };
 
 const MAX_NOTE = 1000;
 
@@ -50,7 +73,8 @@ const DONE_MESSAGES: Record<string, string> = {
   approve: "Approved. They are being added to the group.",
   reject: "Rejected.",
   reject_blacklist: "Rejected and blacklisted.",
-  flag: "Flagged for Mo.",
+  needs_human: "Marked as needing a human.",
+  note: "Note saved.",
   added: "Added to the blacklist.",
   saved: "Settings saved.",
   unlink: "Unlinked. Scan the new QR code to link a phone.",
@@ -59,9 +83,8 @@ const DONE_MESSAGES: Record<string, string> = {
 };
 
 /**
- * CSRF protection. There is no login, so any website open in the reviewer's
- * browser could try to POST here. Browsers say where a request came from:
- * only accept POSTs from our own pages.
+ * CSRF protection. Any website open in the reviewer's browser could try to POST
+ * here. Browsers say where a request came from: only accept POSTs from our own pages.
  */
 export function isSameOrigin(headers: { secFetchSite?: string | undefined; origin?: string | undefined; host?: string | undefined }): boolean {
   if (headers.secFetchSite) return headers.secFetchSite === "same-origin";
@@ -81,19 +104,23 @@ function str(value: unknown, max = 2000): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
-function parseActor(value: unknown): "mo" | "claude" | undefined {
-  return value === "mo" || value === "claude" ? value : undefined;
-}
 
 export function directoryUrl(template: string | undefined, andrewId: string | null): string | undefined {
   if (!template || !andrewId) return undefined;
   return template.replaceAll("{ANDREW_ID}", encodeURIComponent(andrewId));
 }
 
-export function createApp(deps: WebDeps): Hono {
+export function createApp(deps: WebDeps): Hono<Env> {
   const { repo, bot, wa, settings, config, logger } = deps;
-  const app = new Hono();
-  const ctx = (): PageContext => ({ tz: config.TZ, whatsappConnected: wa.isConnected() });
+  const limiter = deps.limiter ?? new LoginLimiter();
+  const app = new Hono<Env>();
+  const ctx = (c: Context<Env>): PageContext => {
+    const role = c.get("role");
+    if (!role) return { tz: config.TZ };
+    const counts = repo.countByState();
+    return { tz: config.TZ, role, linkState: wa.linkStatus().state, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
+  };
+  const perms = (): Permissions => ({ agentMayReject: repo.getMeta("agent_may_reject") === "1" });
 
   app.use("*", async (c, next) => {
     if (c.req.method !== "GET" && c.req.method !== "HEAD") {
@@ -116,12 +143,81 @@ export function createApp(deps: WebDeps): Hono {
     c.header("Cache-Control", "no-store");
   });
 
-  app.onError((err, c) => {
-    logger.error({ err, path: c.req.path }, "dashboard error");
-    return c.html(errorPage(ctx(), "Something went wrong", "The server hit an unexpected error. Details are in the logs."), 500);
+  // ── Login ──────────────────────────────────────────────────────────────────
+
+  // Every page except /login needs a session. The role comes from the session.
+  app.use("*", async (c, next) => {
+    if (c.req.path === "/login") return next();
+    const token = getCookie(c, SESSION_COOKIE);
+    const role = token ? repo.findSession(hashToken(token)) : undefined;
+    if (!role) {
+      const url = new URL(c.req.url);
+      return c.redirect(`/login?next=${encodeURIComponent(url.pathname + url.search)}`, 303);
+    }
+    c.set("role", role);
+    return next();
   });
 
-  app.notFound((c) => c.html(errorPage(ctx(), "Not found", "There is no page here.", { href: "/", label: "Go to the applications list" }), 404));
+  // Pages only the user may use. The AI agent gets a plain refusal.
+  const userOnly = async (c: Context<Env>, next: () => Promise<void>) => {
+    if (c.get("role") !== "user") {
+      return c.html(errorPage(ctx(c), "For the user only", "This page or action is only for the user, not the AI agent.", { href: "/", label: "Back to applications" }), 403);
+    }
+    return next();
+  };
+  for (const path of ["/whatsapp", "/whatsapp/*", "/settings", "/settings/*"]) app.use(path, userOnly);
+
+  app.get("/login", (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    const next = safeNext(c.req.query("next"));
+    if (token && repo.findSession(hashToken(token))) return c.redirect(next, 303);
+    return c.html(loginPage(ctx(c), { next }));
+  });
+
+  app.post("/login", async (c) => {
+    const body = await c.req.parseBody();
+    const next = safeNext(str(body.next, 500));
+    const wait = limiter.waitMs();
+    if (wait > 0) {
+      return c.html(loginPage(ctx(c), { next, error: `Too many wrong passwords. Wait ${Math.ceil(wait / 1000)} seconds and try again.` }), 429);
+    }
+    const role = roleForPassword(typeof body.password === "string" ? body.password.slice(0, 500) : "", {
+      user: config.USER_PASSWORD_HASH,
+      agent: config.AGENT_PASSWORD_HASH,
+    });
+    if (!role) {
+      limiter.fail();
+      logger.warn("wrong dashboard password");
+      return c.html(loginPage(ctx(c), { next, error: "Wrong password." }), 401);
+    }
+    limiter.succeed();
+    repo.deleteExpiredSessions();
+    const token = newSessionToken();
+    repo.createSession(hashToken(token), role, addDays(repo.now(), SESSION_DAYS).toISOString());
+    setCookie(c, SESSION_COOKIE, token, {
+      httpOnly: true,
+      secure: deps.secureCookies ?? true,
+      sameSite: "Strict",
+      path: "/",
+      maxAge: SESSION_DAYS * 24 * 3600,
+    });
+    logger.info({ role }, "signed in to the dashboard");
+    return c.redirect(next, 303);
+  });
+
+  app.post("/logout", (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    if (token) repo.deleteSession(hashToken(token));
+    deleteCookie(c, SESSION_COOKIE, { path: "/", secure: deps.secureCookies ?? true });
+    return c.redirect("/login", 303);
+  });
+
+  app.onError((err, c) => {
+    logger.error({ err, path: c.req.path }, "dashboard error");
+    return c.html(errorPage(ctx(c), "Something went wrong", "The server hit an unexpected error. Details are in the logs."), 500);
+  });
+
+  app.notFound((c) => c.html(errorPage(ctx(c), "Not found", "There is no page here.", { href: "/", label: "Go to the applications list" }), 404));
 
   // ── Applications ───────────────────────────────────────────────────────────
 
@@ -129,7 +225,7 @@ export function createApp(deps: WebDeps): Hono {
     const tabParam = c.req.query("tab") ?? "NEEDS_REVIEW";
     const tab: State | "ALL" = tabParam === "ALL" ? "ALL" : isState(tabParam) ? tabParam : "NEEDS_REVIEW";
     return c.html(
-      homePage(ctx(), {
+      homePage(ctx(c), {
         tab,
         counts: repo.countByState(),
         applications: tab === "ALL" ? repo.listApplications() : repo.listApplications(tab),
@@ -137,14 +233,14 @@ export function createApp(deps: WebDeps): Hono {
     );
   });
 
-  const showApplication = (c: Context, id: number, extra: { notice?: string; error?: string } = {}, status: 200 | 400 | 409 | 502 = 200) => {
+  const showApplication = (c: Context<Env>, id: number, extra: { notice?: string; error?: string } = {}, status: 200 | 400 | 409 | 502 = 200) => {
     const application = repo.getApplication(id);
-    if (!application) return c.html(errorPage(ctx(), "Not found", `There is no application #${id}.`, { href: "/", label: "Back to applications" }), 404);
+    if (!application) return c.html(errorPage(ctx(c), "Not found", `There is no Applicant #${id}.`, { href: "/", label: "Back to applications" }), 404);
     return c.html(
-      applicationPage(ctx(), {
+      applicationPage(ctx(c), {
         app: application,
         events: repo.listEvents(id),
-        actions: availableActions(application.state),
+        actions: availableActions(application.state, c.get("role"), perms()),
         directoryUrl: directoryUrl(config.DIRECTORY_LOOKUP_URL, application.andrewId),
         ...extra,
       }),
@@ -164,15 +260,14 @@ export function createApp(deps: WebDeps): Hono {
     if (id === undefined) return c.notFound();
     const application = repo.getApplication(id);
     if (!application) return c.notFound();
-    const back = { href: `/applications/${id}`, label: `Back to application #${id}` };
+    const back = { href: `/applications/${id}`, label: `Back to Applicant #${id}` };
     const action = c.req.query("action");
-    const actor = parseActor(c.req.query("actor"));
-    if (!isDashboardAction(action)) return c.html(errorPage(ctx(), "Unknown action", "That action does not exist.", back), 400);
-    if (!actor) return c.html(errorPage(ctx(), "Choose who is acting", "Pick Mo or Claude under \"Acting as\" before choosing an action.", back), 400);
-    if (!availableActions(application.state).includes(action)) {
-      return c.html(errorPage(ctx(), "Not possible", `This application is ${application.state}; that action is not available.`, back), 409);
-    }
-    return c.html(confirmPage(ctx(), { app: application, action, actor, note: str(c.req.query("note"), MAX_NOTE) }));
+    const role = c.get("role");
+    const note = str(c.req.query("note"), MAX_NOTE);
+    if (!isDashboardAction(action)) return c.html(errorPage(ctx(c), "Unknown action", "That action does not exist.", back), 400);
+    const problem = checkAction(role, application.state, action, note);
+    if (problem) return c.html(errorPage(ctx(c), "Not possible", problem.text, back), problem.status);
+    return c.html(confirmPage(ctx(c), { app: application, action, note }));
   });
 
   app.post("/applications/:id/action", async (c) => {
@@ -182,65 +277,78 @@ export function createApp(deps: WebDeps): Hono {
     if (!application) return c.notFound();
     const body = await c.req.parseBody();
     const action = body.action;
-    const actor = parseActor(body.actor);
+    const role = c.get("role");
     const note = str(body.note, MAX_NOTE) || null;
     if (!isDashboardAction(action)) return showApplication(c, id, { error: "Unknown action. Nothing was changed." }, 400);
-    if (!actor) return showApplication(c, id, { error: "Choose Mo or Claude under \"Acting as\". Nothing was changed." }, 400);
-    if (!availableActions(application.state).includes(action)) {
-      return showApplication(c, id, { error: `This application is ${application.state}; that action is not available. Nothing was changed.` }, 409);
-    }
+    const problem = checkAction(role, application.state, action, note ?? "");
+    if (problem) return c.html(errorPage(ctx(c), "Not possible", `${problem.text} Nothing was changed.`, { href: `/applications/${id}`, label: `Back to Applicant #${id}` }), problem.status);
 
-    const result = await performAction(deps, id, action, actor, note);
+    const result = await performAction(deps, id, action, role, note);
     if (result.ok) return c.redirect(`/applications/${id}?done=${action}`, 303);
     return showApplication(c, id, { error: result.error }, result.status);
+  });
+
+  /** Why this role can't do this action now, or undefined if it can. The server always checks. */
+  const checkAction = (role: Role, state: State, action: DashboardAction, note: string): { text: string; status: 400 | 403 | 409 } | undefined => {
+    if (!roleMay(role, action, perms())) return { text: "Your login is not allowed to do this.", status: 403 };
+    if (!(DASHBOARD_ACTIONS[action].from as readonly State[]).includes(state)) {
+      return { text: `This application is ${state}; that action is not available.`, status: 409 };
+    }
+    if (role === "agent" && !note) return { text: "Write a note saying what you checked (for \"Needs a human\", the reason).", status: 400 };
+    if (action === "needs_human" && !note) return { text: "Write the reason it needs a human.", status: 400 };
+    return undefined;
+  };
+
+  app.post("/applications/:id/note", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === undefined || !repo.getApplication(id)) return c.notFound();
+    const note = str((await c.req.parseBody()).note, MAX_NOTE);
+    if (!note) return showApplication(c, id, { error: "The note is empty. Nothing was saved." }, 400);
+    repo.updateApplication(id, { note });
+    repo.addEvent(id, c.get("role"), "note", note);
+    return c.redirect(`/applications/${id}?done=note`, 303);
   });
 
   // ── Blacklist ──────────────────────────────────────────────────────────────
 
   app.get("/blacklist", (c) => {
     const done = c.req.query("done");
-    return c.html(blacklistPage(ctx(), { entries: repo.listBlacklist(), notice: done ? DONE_MESSAGES[done] : undefined }));
+    return c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), notice: done ? DONE_MESSAGES[done] : undefined }));
   });
 
-  app.post("/blacklist", async (c) => {
+  app.post("/blacklist", userOnly, async (c) => {
     const body = await c.req.parseBody();
     const kind = body.kind;
-    const actor = parseActor(body.actor);
     const reason = str(body.reason, 300) || null;
-    const fail = (error: string) => c.html(blacklistPage(ctx(), { entries: repo.listBlacklist(), error }), 400);
+    const fail = (error: string) => c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), error }), 400);
     if (!isBlacklistKind(kind)) return fail("Choose a kind: phone number or Andrew ID.");
-    if (!actor) return fail("Choose Mo or Claude under \"Acting as\".");
     const value = normalizeBlacklistValue(kind, str(body.value, 100));
     if (!value) {
       return fail(kind === "phone" ? "That is not a valid phone number. Use digits with the country code, e.g. 97412345678." : "That is not a valid Andrew ID.");
     }
     if (!repo.addBlacklist(kind, value, reason)) return fail(`${value} is already on the blacklist.`);
-    repo.addEvent(null, actor, "blacklist_add", `${kind} ${value}${reason ? `: ${reason}` : ""}`);
+    repo.addEvent(null, "user", "blacklist_add", `${kind} ${value}${reason ? `: ${reason}` : ""}`);
     return c.redirect("/blacklist?done=added", 303);
   });
 
-  app.get("/blacklist/:id/confirm-remove", (c) => {
+  app.get("/blacklist/:id/confirm-remove", userOnly, (c) => {
     const id = parseId(c.req.param("id"));
     const entry = id === undefined ? undefined : repo.getBlacklistEntry(id);
     if (!entry) return c.notFound();
-    return c.html(blacklistConfirmRemovePage(ctx(), entry));
+    return c.html(blacklistConfirmRemovePage(ctx(c), entry));
   });
 
-  app.post("/blacklist/:id/remove", async (c) => {
+  app.post("/blacklist/:id/remove", userOnly, (c) => {
     const id = parseId(c.req.param("id"));
     const entry = id === undefined ? undefined : repo.getBlacklistEntry(id);
     if (!entry) return c.notFound();
-    const actor = parseActor((await c.req.parseBody()).actor);
-    if (!actor) {
-      return c.html(errorPage(ctx(), "Choose who is acting", "Pick Mo or Claude under \"Acting as\".", { href: `/blacklist/${entry.id}/confirm-remove`, label: "Back" }), 400);
-    }
     repo.removeBlacklist(entry.id);
-    repo.addEvent(null, actor, "blacklist_remove", `${entry.kind} ${entry.value}`);
+    repo.addEvent(null, "user", "blacklist_remove", `${entry.kind} ${entry.value}`);
     return c.redirect("/blacklist?done=removed", 303);
   });
 
 
-  // ── Status, WhatsApp link, settings (Mo only: see REVIEW.md) ───────────────
+  // ── Status (everyone), WhatsApp link and settings (user only) ──────────────
 
   // Asking WhatsApp for the group list is a network query: cache it for a minute.
   let groupCache: { at: number; groups: GroupInfo[] } | undefined;
@@ -279,7 +387,7 @@ export function createApp(deps: WebDeps): Hono {
     const next = nextDailyRun(now, todays, tomorrows, repo.getMeta("last_daily_run"), today);
     const lastRunAt = repo.getMeta("last_daily_run_at");
     return c.html(
-      statusPage(ctx(), {
+      statusPage(ctx(c), {
         link: wa.linkStatus(),
         linkedNumber: linkedNumber(),
         group: await groupCheck(),
@@ -304,46 +412,46 @@ export function createApp(deps: WebDeps): Hono {
     // It is the one thing these pages insert unescaped, and it never contains applicant text.
     const qrSvg = link.state === "waiting_for_link" && link.qr ? await QRCode.toString(link.qr, { type: "svg", margin: 2 }) : undefined;
     const done = c.req.query("done");
-    return c.html(whatsappPage(ctx(), { link, linkedNumber: linkedNumber(), qrSvg, notice: done ? DONE_MESSAGES[done] : undefined }));
+    return c.html(whatsappPage(ctx(c), { link, linkedNumber: linkedNumber(), qrSvg, notice: done ? DONE_MESSAGES[done] : undefined }));
   });
 
-  app.get("/whatsapp/pair", (c) => c.html(pairFormPage(ctx())));
+  app.get("/whatsapp/pair", (c) => c.html(pairFormPage(ctx(c))));
 
   app.post("/whatsapp/pair", async (c) => {
     const phone = normalizePhone(str((await c.req.parseBody()).phone, 30));
-    if (!phone) return c.html(pairFormPage(ctx(), "That is not a valid phone number. Use digits with the country code, e.g. 97412345678."), 400);
+    if (!phone) return c.html(pairFormPage(ctx(c), "That is not a valid phone number. Use digits with the country code, e.g. 97412345678."), 400);
     if (wa.linkStatus().state !== "waiting_for_link") {
-      return c.html(pairFormPage(ctx(), "The bot is not waiting to be linked right now (it may be linked already, or still connecting). Check the WhatsApp page."), 409);
+      return c.html(pairFormPage(ctx(c), "The bot is not waiting to be linked right now (it may be linked already, or still connecting). Check the WhatsApp page."), 409);
     }
     try {
       await wa.requestPairingCode(phone);
     } catch (err) {
       logger.warn({ err: err instanceof Error ? err.message : String(err) }, "pairing code request failed");
-      return c.html(pairFormPage(ctx(), "WhatsApp did not give a pairing code. Try again, or use the QR code."), 502);
+      return c.html(pairFormPage(ctx(c), "WhatsApp did not give a pairing code. Try again, or use the QR code."), 502);
     }
     return c.redirect("/whatsapp/pair/code", 303);
   });
 
-  app.get("/whatsapp/pair/code", (c) => c.html(pairCodePage(ctx(), wa.linkStatus())));
+  app.get("/whatsapp/pair/code", (c) => c.html(pairCodePage(ctx(c), wa.linkStatus())));
 
   const isWhatsAppAction = (v: unknown): v is WhatsAppAction => v === "unlink" || v === "reconnect";
 
   app.get("/whatsapp/confirm", (c) => {
     const action = c.req.query("action");
-    if (!isWhatsAppAction(action)) return c.html(errorPage(ctx(), "Unknown action", "That action does not exist.", { href: "/whatsapp", label: "Back" }), 400);
-    return c.html(whatsappConfirmPage(ctx(), action, linkedNumber()));
+    if (!isWhatsAppAction(action)) return c.html(errorPage(ctx(c), "Unknown action", "That action does not exist.", { href: "/whatsapp", label: "Back" }), 400);
+    return c.html(whatsappConfirmPage(ctx(c), action, linkedNumber()));
   });
 
   app.post("/whatsapp/action", async (c) => {
     const action = (await c.req.parseBody()).action;
-    if (!isWhatsAppAction(action)) return c.html(errorPage(ctx(), "Unknown action", "That action does not exist.", { href: "/whatsapp", label: "Back" }), 400);
+    if (!isWhatsAppAction(action)) return c.html(errorPage(ctx(c), "Unknown action", "That action does not exist.", { href: "/whatsapp", label: "Back" }), 400);
     groupCache = undefined;
     if (action === "unlink") {
       await wa.unlink();
-      repo.addEvent(null, "mo", "whatsapp_unlinked", "Unlinked WhatsApp from the dashboard and deleted the saved login");
+      repo.addEvent(null, "user", "whatsapp_unlinked", "Unlinked WhatsApp from the dashboard and deleted the saved login");
     } else {
       await wa.reconnect();
-      repo.addEvent(null, "mo", "whatsapp_reconnect", "Reconnected WhatsApp from the dashboard");
+      repo.addEvent(null, "user", "whatsapp_reconnect", "Reconnected WhatsApp from the dashboard");
     }
     return c.redirect(`/whatsapp?done=${action}`, 303);
   });
@@ -353,7 +461,13 @@ export function createApp(deps: WebDeps): Hono {
     const { groups, error } = await loadGroups(force);
     const done = c.req.query("done");
     return c.html(
-      settingsPage(ctx(), { current: await groupCheck(), groups, groupsError: error, notice: done ? DONE_MESSAGES[done] : undefined }),
+      settingsPage(ctx(c), {
+        current: await groupCheck(),
+        groups,
+        groupsError: error,
+        notice: done ? DONE_MESSAGES[done] : undefined,
+        agentMayReject: perms().agentMayReject,
+      }),
     );
   });
 
@@ -367,9 +481,9 @@ export function createApp(deps: WebDeps): Hono {
     return { next };
   };
 
-  const settingsError = async (c: Context, error: string) => {
+  const settingsError = async (c: Context<Env>, error: string) => {
     const { groups, error: groupsError } = await loadGroups();
-    return c.html(settingsPage(ctx(), { current: await groupCheck(), groups, groupsError, error }), 400);
+    return c.html(settingsPage(ctx(c), { current: await groupCheck(), groups, groupsError, error, agentMayReject: perms().agentMayReject }), 400);
   };
 
   app.get("/settings/confirm", async (c) => {
@@ -378,7 +492,14 @@ export function createApp(deps: WebDeps): Hono {
     if ("error" in checked) return settingsError(c, checked.error);
     const current = await groupCheck();
     const openInOldGroup = current.jid ? repo.listOpenApplications().filter((a) => a.groupJid === current.jid).length : 0;
-    return c.html(settingsConfirmPage(ctx(), { current, next: checked.next, name, openInOldGroup }));
+    return c.html(settingsConfirmPage(ctx(c), { current, next: checked.next, name, openInOldGroup }));
+  });
+
+  app.post("/settings/agent", async (c) => {
+    const on = (await c.req.parseBody()).agent_may_reject === "1";
+    repo.setMeta("agent_may_reject", on ? "1" : "0");
+    repo.addEvent(null, "user", "settings_changed", `AI agent may reject: ${on ? "yes" : "no"}`);
+    return c.redirect("/settings?done=saved", 303);
   });
 
   app.post("/settings", async (c) => {
@@ -387,7 +508,7 @@ export function createApp(deps: WebDeps): Hono {
     const checked = await checkSettings(str(body.group, 100), name);
     if ("error" in checked) return settingsError(c, checked.error);
     settings.setGroup(checked.next.jid, name);
-    repo.addEvent(null, "mo", "settings_changed", `Guarded group: ${checked.next.name} (${checked.next.jid}), name in messages: ${name}`);
+    repo.addEvent(null, "user", "settings_changed", `Guarded group: ${checked.next.name} (${checked.next.jid}), name in messages: ${name}`);
     logger.info({ group: checked.next.jid }, "guarded group changed from the dashboard");
     return c.redirect("/settings?done=saved", 303);
   });
@@ -398,13 +519,13 @@ export function createApp(deps: WebDeps): Hono {
     d: WebDeps,
     id: number,
     action: DashboardAction,
-    actor: "mo" | "claude",
+    actor: Role,
     note: string | null,
   ): Promise<{ ok: true } | { ok: false; error: string; status: 409 | 502 }> {
     const target = DASHBOARD_ACTIONS[action].to;
-    if (action === "flag") {
+    if (action === "needs_human") {
       try {
-        d.repo.transition(id, target, { actor, action: "flagged", detail: note, ...(note ? { fields: { note } } : {}) });
+        d.repo.transition(id, target, { actor, action: "needs_human", detail: note, fields: { note, humanReason: note } });
         return { ok: true };
       } catch (err) {
         if (err instanceof TransitionError) return { ok: false, error: `${err.message}. Nothing was changed.`, status: 409 };
@@ -425,7 +546,7 @@ export function createApp(deps: WebDeps): Hono {
         d.repo.addEvent(id, actor, "blacklist_add", `phone ${application.phone}`);
       }
       if (application?.andrewId && d.repo.addBlacklist("andrew_id", application.andrewId, reason)) {
-        d.repo.addEvent(id, actor, "blacklist_add", `andrew_id ${application.andrewId}`);
+        d.repo.addEvent(id, actor, "blacklist_add", "Their Andrew ID was added to the blacklist");
       }
     }
     if (result.ok) return { ok: true };
@@ -433,7 +554,7 @@ export function createApp(deps: WebDeps): Hono {
   }
 }
 
-export function startServer(app: Hono, host: string, port: number, logger: Logger): ServerType {
+export function startServer(app: Hono<Env>, host: string, port: number, logger: Logger): ServerType {
   return serve({ fetch: app.fetch, hostname: host, port }, (info) => {
     logger.info(`Dashboard listening on http://${info.address}:${info.port}`);
   });

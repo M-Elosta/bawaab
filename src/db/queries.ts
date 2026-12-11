@@ -24,6 +24,8 @@ export interface Application {
   rawReply: string | null;
   reaskCount: number;
   note: string | null;
+  /** Why the AI agent (or a user) marked it "Needs a human". */
+  humanReason: string | null;
 }
 
 export interface AppEvent {
@@ -51,7 +53,7 @@ export interface OutboxMessage {
 
 /** Fields that can be changed without a state change. */
 export type ApplicationUpdate = Partial<
-  Pick<Application, "phone" | "introSentAt" | "reminderSentAt" | "repliedAt" | "name" | "andrewId" | "gradYear" | "rawReply" | "reaskCount" | "note">
+  Pick<Application, "phone" | "introSentAt" | "reminderSentAt" | "repliedAt" | "name" | "andrewId" | "gradYear" | "rawReply" | "reaskCount" | "note" | "humanReason">
 >;
 
 export class TransitionError extends Error {
@@ -69,6 +71,7 @@ const COLUMNS: Record<keyof ApplicationUpdate, string> = {
   rawReply: "raw_reply",
   reaskCount: "reask_count",
   note: "note",
+  humanReason: "human_reason",
 };
 
 /** Stands in for the WhatsApp ID after a retention wipe (the column can't be empty). */
@@ -97,6 +100,7 @@ function toApplication(r: Row): Application {
     rawReply: (r.raw_reply as string | null) ?? null,
     reaskCount: r.reask_count as number,
     note: (r.note as string | null) ?? null,
+    humanReason: (r.human_reason as string | null) ?? null,
   };
 }
 
@@ -269,7 +273,7 @@ export class Repo {
       ).map((r) => r.id);
       const wipeApp = this.db.prepare(
         `UPDATE applications SET name = NULL, andrew_id = NULL, grad_year = NULL, raw_reply = NULL,
-           phone = NULL, requester_jid = ?, note = NULL WHERE id = ?`,
+           phone = NULL, requester_jid = ?, note = NULL, human_reason = NULL WHERE id = ?`,
       );
       const wipeEvents = this.db.prepare("UPDATE events SET detail = NULL WHERE application_id = ?");
       for (const id of ids) {
@@ -367,6 +371,28 @@ export class Repo {
 
   hasUnsent(applicationId: number, kind: OutboxKind): boolean {
     return !!this.db.prepare("SELECT 1 FROM outbox WHERE application_id = ? AND kind = ? AND sent_at IS NULL").get(applicationId, kind);
+  }
+
+  // ── Sessions (dashboard logins) ──────────────────────────────────────────
+
+  createSession(tokenHash: string, role: "user" | "agent", expiresAt: string): void {
+    this.db.prepare("INSERT INTO sessions (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash, role, this.nowIso(), expiresAt);
+  }
+
+  /** The role of a valid (not expired) session, or undefined. */
+  findSession(tokenHash: string): "user" | "agent" | undefined {
+    const row = this.db.prepare("SELECT role FROM sessions WHERE token_hash = ? AND expires_at > ?").get(tokenHash, this.nowIso()) as
+      | { role: "user" | "agent" }
+      | undefined;
+    return row?.role;
+  }
+
+  deleteSession(tokenHash: string): void {
+    this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  deleteExpiredSessions(): number {
+    return this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(this.nowIso()).changes;
   }
 
   // ── Meta ─────────────────────────────────────────────────────────────────

@@ -156,16 +156,16 @@ describe("decide", () => {
   it("rejects in WhatsApp and records it", async () => {
     const t = setup();
     const app = await waiting(t);
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "mo", action: "rejected", note: "not a student" });
+    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected", note: "not a student" });
     expect(result.ok).toBe(true);
-    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "REJECTED", decidedBy: "mo", note: "not a student" });
+    expect(t.repo.getApplication(app.id)).toMatchObject({ state: "REJECTED", decidedBy: "user", note: "not a student" });
   });
 
   it("marks CANCELLED when WhatsApp says the request is gone", async () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.pending = [];
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "mo", action: "rejected" });
+    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(result).toMatchObject({ ok: false, cancelled: true });
     expect(t.repo.getApplication(app.id)?.state).toBe("CANCELLED");
   });
@@ -174,7 +174,7 @@ describe("decide", () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.queuedResults.push({ ok: false, gone: false, error: "not-authorized" });
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "mo", action: "rejected" });
+    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(result).toMatchObject({ ok: false, cancelled: false });
     expect(result.ok === false && result.error).toContain("not-authorized");
     expect(t.repo.getApplication(app.id)?.state).toBe("WAITING_REPLY");
@@ -184,7 +184,7 @@ describe("decide", () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.connected = false;
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "mo", action: "rejected" });
+    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(result.ok === false && result.error).toContain("not connected");
     expect(t.wa.updates).toHaveLength(0);
   });
@@ -192,7 +192,7 @@ describe("decide", () => {
   it("refuses a decision the state machine does not allow", async () => {
     const t = setup();
     const app = await waiting(t);
-    const result = await t.bot.decide(app.id, "approve", "FLAGGED", { actor: "mo", action: "x" });
+    const result = await t.bot.decide(app.id, "approve", "NEEDS_HUMAN", { actor: "user", action: "x" });
     expect(result.ok).toBe(false);
     expect(t.wa.updates).toHaveLength(0);
   });

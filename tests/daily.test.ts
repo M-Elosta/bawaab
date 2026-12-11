@@ -180,7 +180,7 @@ describe("other daily steps", () => {
     const { t } = await withWaitingApplication("2026-12-11T02:00:00.000Z");
     t.wa.sent = [];
     const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
-    expect(r.summary).toBe("Bawwab: 1 new, 0 need review, 0 flagged, 0 expired. https://bawwab.example.ts.net");
+    expect(r.summary).toBe("Bawwab: 1 new, 0 need review, 0 need a human, 0 expired. https://bawwab.example.ts.net");
     await t.flush();
     expect(t.wa.sent).toEqual([{ to: "97499999999@s.whatsapp.net", text: r.summary }]);
   });

@@ -32,7 +32,7 @@ export const RECEIVED_MESSAGE = "Thank you, we received your details. We'll revi
 export interface SummaryCounts {
   newCount: number;
   needReview: number;
-  flagged: number;
+  needHuman: number;
   expired: number;
   waitingForCap: number;
   failedMessages: number;
@@ -40,7 +40,7 @@ export interface SummaryCounts {
 
 /** Daily summary for the admin, e.g. "Bawwab: 3 new, 2 need review, 1 flagged, 1 expired. https://..." */
 export function summaryMessage(c: SummaryCounts, dashboardUrl: string): string {
-  let text = `Bawwab: ${c.newCount} new, ${c.needReview} need review, ${c.flagged} flagged, ${c.expired} expired.`;
+  let text = `Bawwab: ${c.newCount} new, ${c.needReview} need review, ${c.needHuman} need a human, ${c.expired} expired.`;
   if (c.waitingForCap > 0) text += ` ${c.waitingForCap} message(s) waiting because the daily sending limit was reached.`;
   if (c.failedMessages > 0) text += ` ${c.failedMessages} message(s) failed to send.`;
   return `${text} ${dashboardUrl}`;

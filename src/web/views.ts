@@ -2,9 +2,11 @@
 //
 // SAFETY: every value goes through Hono's `html` template, which escapes it.
 // Never use `raw()` on anything that came from an applicant.
+// Text that people typed gets dir="auto", so Arabic shows right to left.
 import { html } from "hono/html";
+import type { LinkState } from "../bot/whatsapp.ts";
 import type { BlacklistEntry } from "../core/blacklist.ts";
-import { STATE_LABELS, STATES, type DashboardAction, type State } from "../core/states.ts";
+import { ACTOR_LABELS, STATE_LABELS, STATES, type DashboardAction, type Role, type State } from "../core/states.ts";
 import { formatLocal } from "../core/time.ts";
 import { WIPED, type AppEvent, type Application } from "../db/queries.ts";
 
@@ -12,37 +14,72 @@ type Html = ReturnType<typeof html>;
 
 export interface PageContext {
   tz: string;
-  whatsappConnected: boolean;
+  /** Who is signed in. Undefined on the login page. */
+  role?: Role | undefined;
+  /** WhatsApp connection state, for the status badge. */
+  linkState?: LinkState | undefined;
+  /** Applications waiting on a decision (Needs review + Needs a human). */
+  waiting?: number | undefined;
 }
 
 const CSS = `
+* { box-sizing: border-box; }
 body { font-family: system-ui, sans-serif; margin: 0; color: #1a1a1a; background: #fafafa; line-height: 1.45; }
-header { background: #0d3b2e; color: #fff; padding: .6rem 1rem; display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; }
+header { background: #0d3b2e; color: #fff; padding: .5rem 1rem; display: flex; gap: .4rem 1.2rem; align-items: center; flex-wrap: wrap; }
 header a { color: #fff; }
-header .status { margin-left: auto; font-size: .9rem; }
+header .brand { font-weight: bold; }
+header .right { margin-left: auto; display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+header form { margin: 0; }
+header form button { background: none; border: 1px solid #fff8; color: #fff; padding: .15rem .5rem; margin: 0; font-size: .9rem; border-radius: .3rem; cursor: pointer; }
+.badge { display: inline-block; min-width: 1.4em; padding: 0 .4em; border-radius: 1em; background: #d32f2f; color: #fff; font-size: .8rem; font-weight: bold; text-align: center; }
+.bot { display: inline-block; padding: .1rem .55rem; border-radius: 1em; font-size: .85rem; font-weight: bold; }
+.bot.ok { background: #2e7d32; color: #fff; }
+.bot.warn { background: #f9a825; color: #1a1a1a; }
+.bot.down { background: #d32f2f; color: #fff; }
+.role { font-size: .9rem; opacity: .9; }
 main { padding: 1rem; max-width: 70rem; }
+.scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; background: #fff; }
-th, td { border: 1px solid #ccc; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+th, td { border: 1px solid #ccc; padding: .35rem .5rem; text-align: start; vertical-align: top; }
 th { background: #eee; }
-caption { text-align: left; font-weight: bold; padding: .4rem 0; }
+caption { text-align: start; font-weight: bold; padding: .4rem 0; }
 nav.tabs ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 nav.tabs a { display: inline-block; padding: .3rem .6rem; border: 1px solid #999; border-radius: .3rem; text-decoration: none; color: #1a1a1a; background: #fff; }
 nav.tabs a[aria-current="page"] { background: #0d3b2e; color: #fff; }
 .untrusted { border: 2px dashed #b00020; padding: .5rem; background: #fff5f5; }
 .untrusted h2 { margin-top: 0; font-size: 1rem; color: #b00020; }
 .untrusted pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-family: inherit; }
-.notice { padding: .6rem; border-left: 4px solid #0d3b2e; background: #e8f3ef; }
-.error { padding: .6rem; border-left: 4px solid #b00020; background: #fdecee; }
-.warning { padding: .6rem; border-left: 4px solid #b26a00; background: #fff4e0; }
-.qr svg { width: 280px; height: 280px; background: #fff; }
+.notice { padding: .6rem; border-inline-start: 4px solid #0d3b2e; background: #e8f3ef; }
+.error { padding: .6rem; border-inline-start: 4px solid #b00020; background: #fdecee; }
+.warning { padding: .6rem; border-inline-start: 4px solid #b26a00; background: #fff4e0; }
+.qr svg { width: 280px; height: 280px; max-width: 100%; background: #fff; }
 .code { font-size: 2rem; font-family: ui-monospace, monospace; letter-spacing: .15em; }
-form.actions button, form button { font-size: 1rem; padding: .4rem .8rem; margin: .2rem .4rem .2rem 0; cursor: pointer; }
+form button, .button { font-size: 1rem; padding: .45rem .9rem; margin: .2rem .4rem .2rem 0; cursor: pointer; }
 label { display: block; font-weight: bold; margin-top: .6rem; }
+input[type=text], input[type=password], input:not([type]), select, textarea { font-size: 1rem; padding: .35rem; max-width: 100%; }
 textarea { width: 100%; max-width: 40rem; min-height: 4rem; }
 dl.fields { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; }
 dl.fields dt { font-weight: bold; }
-dl.fields dd { margin: 0; }
+dl.fields dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 40rem) {
+  main { padding: .6rem; }
+  dl.fields { grid-template-columns: 1fr; }
+  dl.fields dd { margin-bottom: .4rem; }
+  form button { width: 100%; margin: .25rem 0; }
+  header .right { margin-left: 0; }
+}
 `;
+
+/** "(3) Needs review · Bawwab": the count of applications waiting shows in the browser tab. */
+export function pageTitle(title: string, waiting: number | undefined): string {
+  return `${waiting ? `(${waiting}) ` : ""}${title} · Bawwab`;
+}
+
+function botBadge(state: LinkState | undefined): Html {
+  if (state === "connected") return html`<span class="bot ok" role="status">Bot running</span>`;
+  if (state === "connecting") return html`<span class="bot warn" role="status">Bot reconnecting</span>`;
+  return html`<span class="bot down" role="status">Bot offline</span>`;
+}
 
 export function layout(title: string, ctx: PageContext, body: Html, opts: { refreshSeconds?: number } = {}): Html {
   return html`<!doctype html>
@@ -51,16 +88,25 @@ export function layout(title: string, ctx: PageContext, body: Html, opts: { refr
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshSeconds}">` : ""}
-<title>${title} · Bawwab</title>
+<title>${pageTitle(title, ctx.waiting)}</title>
 <style>${CSS}</style>
 </head>
 <body>
 <header>
-  <strong>Bawwab</strong>
-  <a href="/">Applications</a>
+  <span class="brand">Bawwab</span>
+  ${
+    ctx.role
+      ? html`<a href="/">Applications</a>${ctx.waiting ? html` <span class="badge" aria-label="${ctx.waiting} waiting for a decision">${ctx.waiting}</span>` : ""}
   <a href="/blacklist">Blacklist</a>
   <a href="/status">Status</a>
-  <a class="status" href="/status">WhatsApp: ${ctx.whatsappConnected ? "connected" : "NOT connected"}</a>
+  ${ctx.role === "user" ? html`<a href="/settings">Settings</a>` : ""}
+  <span class="right">
+    ${botBadge(ctx.linkState)}
+    <span class="role">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</span>
+    <form method="post" action="/logout"><button type="submit">Log out</button></form>
+  </span>`
+      : ""
+  }
 </header>
 <main>
 ${body}
@@ -76,37 +122,52 @@ export function message(notice?: string, error?: string): Html {
   }`;
 }
 
+// ── Login ────────────────────────────────────────────────────────────────────
+
+export function loginPage(ctx: PageContext, data: { next: string; error?: string | undefined }): Html {
+  return layout(
+    "Sign in",
+    ctx,
+    html`<h1>Sign in</h1>
+${message(undefined, data.error)}
+<form method="post" action="/login">
+  <input type="hidden" name="next" value="${data.next}">
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" required autocomplete="current-password" autofocus>
+  <p><button type="submit">Sign in</button></p>
+</form>
+<p><small>Use the user password, or the AI agent password for a browser AI agent.</small></p>`,
+  );
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
 function phoneText(app: Application): string {
   return app.phone ? `+${app.phone}` : "Not known (WhatsApp gave only a private ID)";
 }
 
-/** "Ahmed Ali (aali)", or "application #12" when we don't have the details. */
-export function who(app: Application): string {
-  if (app.name && app.andrewId) return `${app.name} (${app.andrewId})`;
-  if (app.name) return app.name;
-  if (app.andrewId) return `(${app.andrewId})`;
-  return `application #${app.id}`;
+/**
+ * How applicants are named everywhere outside the untrusted box: "Applicant #12".
+ * Text they typed (even the name the bot read from it) never appears in lists,
+ * buttons, titles, confirm pages or history.
+ */
+export function applicantLabel(app: Pick<Application, "id">): string {
+  return `Applicant #${app.id}`;
 }
 
-export function actionLabel(action: DashboardAction, app: Application): string {
-  switch (action) {
-    case "approve":
-      return `Approve ${who(app)}`;
-    case "reject":
-      return `Reject ${who(app)}`;
-    case "reject_blacklist":
-      return `Reject and blacklist ${who(app)}`;
-    case "flag":
-      return `Flag ${who(app)} for Mo`;
-  }
-}
+export const ACTION_LABELS: Record<DashboardAction, string> = {
+  approve: "Approve",
+  reject: "Reject",
+  reject_blacklist: "Reject and blacklist",
+  needs_human: "Needs a human",
+};
 
 const CONSEQUENCES: Record<DashboardAction, string> = {
   approve: "This approves the join request in WhatsApp. They will be added to the group.",
   reject: "This rejects the join request in WhatsApp. No message is sent to them. They can request again later.",
   reject_blacklist:
     "This rejects the join request in WhatsApp and adds their phone number and Andrew ID to the blacklist, so future requests are rejected automatically. No message is sent to them.",
-  flag: "This marks the application for Mo to decide. Nothing changes in WhatsApp.",
+  needs_human: "This marks the application for a person to decide, with your reason. Nothing changes in WhatsApp.",
 };
 
 // ── Home: counts, tabs, table ────────────────────────────────────────────────
@@ -123,11 +184,11 @@ export function homePage(
     `${label(data.tab)} applications`,
     ctx,
     html`<h1>Applications</h1>
-<table>
+<div class="scroll"><table>
   <caption>Counts per state</caption>
   <thead><tr>${STATES.map((s) => html`<th scope="col">${STATE_LABELS[s]}</th>`)}</tr></thead>
   <tbody><tr>${STATES.map((s) => html`<td>${data.counts[s]}</td>`)}</tr></tbody>
-</table>
+</table></div>
 <nav class="tabs" aria-label="Filter by state">
   <ul>${tabs.map(
     (t) =>
@@ -140,24 +201,20 @@ ${applicationsTable(ctx, `${label(data.tab)} (${data.applications.length})`, dat
 
 function applicationsTable(ctx: PageContext, caption: string, apps: Application[]): Html {
   if (apps.length === 0) return html`<p>No applications here.</p>`;
-  return html`<table>
+  return html`<div class="scroll"><table>
   <caption>${caption}</caption>
   <thead><tr>
-    <th scope="col">ID</th><th scope="col">Name (typed by applicant, untrusted)</th><th scope="col">Andrew ID</th><th scope="col">Grad year</th>
-    <th scope="col">Phone</th><th scope="col">Requested at</th><th scope="col">State</th>
+    <th scope="col">Applicant</th><th scope="col">Phone</th><th scope="col">Requested at</th><th scope="col">State</th>
   </tr></thead>
   <tbody>${apps.map(
     (a) => html`<tr>
-    <td><a href="/applications/${a.id}">#${a.id}</a></td>
-    <td><a href="/applications/${a.id}">${a.name ?? "(no name yet)"}</a></td>
-    <td>${a.andrewId ?? ""}</td>
-    <td>${a.gradYear ?? ""}</td>
+    <td><a href="/applications/${a.id}">${applicantLabel(a)}</a></td>
     <td>${a.phone ? `+${a.phone}` : "unknown"}</td>
     <td>${formatLocal(a.requestedAt, ctx.tz)}</td>
-    <td>${STATE_LABELS[a.state]}</td>
+    <td>${STATE_LABELS[a.state]}${a.state === "NEEDS_HUMAN" && a.humanReason ? html`: <span dir="auto">${a.humanReason}</span>` : ""}</td>
   </tr>`,
   )}</tbody>
-</table>`;
+</table></div>`;
 }
 
 // ── One application ──────────────────────────────────────────────────────────
@@ -175,94 +232,102 @@ export function applicationPage(
 ): Html {
   const { app } = data;
   const t = (iso: string | null) => (iso ? formatLocal(iso, ctx.tz) : "not yet");
+  const noteRequired = ctx.role === "agent";
   return layout(
-    `Application #${app.id}`,
+    applicantLabel(app),
     ctx,
-    html`<h1>Application #${app.id}: ${STATE_LABELS[app.state]}</h1>
+    html`<h1>${applicantLabel(app)}: ${STATE_LABELS[app.state]}</h1>
 ${message(data.notice, data.error)}
+<h2>Facts from WhatsApp and the bot</h2>
 <dl class="fields">
   <dt>State</dt><dd>${STATE_LABELS[app.state]}</dd>
-  <dt>Name (typed by applicant, untrusted)</dt><dd>${app.name ?? "(not given)"}</dd>
-  <dt>Andrew ID</dt><dd>${app.andrewId ?? "(not given)"}</dd>
-  <dt>Graduation year</dt><dd>${app.gradYear ?? "(not given)"}</dd>
+  ${app.humanReason ? html`<dt>Why it needs a human</dt><dd dir="auto">${app.humanReason}</dd>` : ""}
+  <dt>Group</dt><dd>${app.groupJid}</dd>
   <dt>Phone</dt><dd>${phoneText(app)}</dd>
   <dt>WhatsApp ID</dt><dd>${app.requesterJid === WIPED ? "(deleted after the retention period)" : app.requesterJid}</dd>
   <dt>Requested at</dt><dd>${t(app.requestedAt)}</dd>
   <dt>Intro sent at</dt><dd>${t(app.introSentAt)}</dd>
   <dt>Reminder sent at</dt><dd>${t(app.reminderSentAt)}</dd>
   <dt>Replied at</dt><dd>${t(app.repliedAt)}</dd>
-  <dt>Re-asks sent</dt><dd>${app.reaskCount}</dd>
-  <dt>Decided at</dt><dd>${app.decidedAt ? `${t(app.decidedAt)} by ${app.decidedBy ?? "?"}` : "not yet"}</dd>
-  <dt>Note</dt><dd>${app.note ?? ""}</dd>
+  <dt>Decided at</dt><dd>${app.decidedAt ? `${t(app.decidedAt)} by ${app.decidedBy ? ACTOR_LABELS[app.decidedBy] : "?"}` : "not yet"}</dd>
+  <dt>Note</dt><dd dir="auto">${app.note ?? ""}</dd>
 </dl>
 
 <p>${
       data.directoryUrl
-        ? html`<a href="${data.directoryUrl}" target="_blank" rel="noopener noreferrer">Look up ${app.andrewId ?? ""} in the CMU directory</a>`
+        ? html`<a href="${data.directoryUrl}" target="_blank" rel="noopener noreferrer">Look up their Andrew ID in the CMU directory</a>`
         : app.andrewId
           ? "Directory lookup link not configured (DIRECTORY_LOOKUP_URL is blank)."
           : "No Andrew ID to look up."
     }</p>
 
 <section class="untrusted" aria-labelledby="untrusted-heading">
-  <h2 id="untrusted-heading">Applicant's message (untrusted)</h2>
-  <pre>${app.rawReply ?? "(no message yet)"}</pre>
+  <h2 id="untrusted-heading">Typed by the applicant (untrusted)</h2>
+  <h3>Their message</h3>
+  <pre dir="auto">${app.rawReply ?? "(no message yet)"}</pre>
+  <h3>Fields read from their message</h3>
+  <dl class="fields">
+    <dt>Name</dt><dd dir="auto">${app.name ?? "(not found)"}</dd>
+    <dt>Andrew ID</dt><dd dir="auto">${app.andrewId ?? "(not found)"}</dd>
+    <dt>Graduation year</dt><dd>${app.gradYear ?? "(not found)"}</dd>
+  </dl>
 </section>
 
 ${
       data.actions.length > 0
         ? html`<h2>Decide</h2>
-<form class="actions" method="get" action="/applications/${app.id}/confirm">
-  <label for="actor">Acting as</label>
-  <select id="actor" name="actor" required>
-    <option value="">Choose who you are</option>
-    <option value="mo">Mo</option>
-    <option value="claude">Claude</option>
-  </select>
-  <label for="note">Note (what you checked)</label>
-  <textarea id="note" name="note" maxlength="1000"></textarea>
-  <p>${data.actions.map((a) => html`<button type="submit" name="action" value="${a}">${actionLabel(a, app)}</button>`)}</p>
-  <p><small>Each button opens a confirmation page. Nothing happens until you press Confirm there.</small></p>
+<form method="get" action="/applications/${app.id}/confirm">
+  <label for="note">Note: what you checked${noteRequired ? " (required)" : " (optional)"}</label>
+  <textarea id="note" name="note" maxlength="1000" dir="auto" ${noteRequired ? html`required` : ""}></textarea>
+  <p>${data.actions.map((a) => html`<button type="submit" name="action" value="${a}">${ACTION_LABELS[a]}</button>`)}</p>
+  <p><small>Each button opens a confirmation page. Nothing happens until you press Confirm there.${
+    data.actions.includes("needs_human") ? " For \"Needs a human\", the note is the reason." : ""
+  }</small></p>
 </form>`
         : html`<p>This application is closed. There is nothing to decide.</p>`
     }
 
+<h2>Add a note</h2>
+<form method="post" action="/applications/${app.id}/note">
+  <label for="only-note">Note (replaces the current note, and is kept in the history)</label>
+  <textarea id="only-note" name="note" maxlength="1000" dir="auto" required></textarea>
+  <p><button type="submit">Save note</button></p>
+</form>
+
 <h2>History</h2>
 <ol>${data.events.map(
-      (e) => html`<li>${formatLocal(e.at, ctx.tz)}: <strong>${e.action}</strong> by ${e.actor}${e.detail ? html`: ${e.detail}` : ""}</li>`,
+      (e) =>
+        html`<li>${formatLocal(e.at, ctx.tz)}: <strong>${e.action}</strong> by ${ACTOR_LABELS[e.actor]}${e.detail ? html`: <span dir="auto">${e.detail}</span>` : ""}</li>`,
     )}</ol>`,
   );
 }
 
-export function confirmPage(
-  ctx: PageContext,
-  data: { app: Application; action: DashboardAction; actor: "mo" | "claude"; note: string },
-): Html {
+export function confirmPage(ctx: PageContext, data: { app: Application; action: DashboardAction; note: string }): Html {
   const { app, action } = data;
-  const label = actionLabel(action, app);
+  const label = `${ACTION_LABELS[action]}: ${applicantLabel(app)}`;
   return layout(
     `Confirm: ${label}`,
     ctx,
     html`<h1>Confirm: ${label}</h1>
 <p>${CONSEQUENCES[action]}</p>
 <dl class="fields">
-  <dt>Application</dt><dd>#${app.id}, ${STATE_LABELS[app.state]}</dd>
-  <dt>Acting as</dt><dd>${data.actor === "mo" ? "Mo" : "Claude"}</dd>
-  <dt>Note</dt><dd>${data.note || "(none)"}</dd>
+  <dt>Applicant</dt><dd>${applicantLabel(app)}, ${STATE_LABELS[app.state]}</dd>
+  <dt>Signed in as</dt><dd>${ctx.role === "agent" ? "AI agent" : "User"}</dd>
+  <dt>${action === "needs_human" ? "Reason" : "Note"}</dt><dd dir="auto">${data.note || "(none)"}</dd>
 </dl>
 <form method="post" action="/applications/${app.id}/action">
   <input type="hidden" name="action" value="${action}">
-  <input type="hidden" name="actor" value="${data.actor}">
   <input type="hidden" name="note" value="${data.note}">
-  <button type="submit">Confirm: ${label}</button>
+  <button type="submit">Confirm: ${ACTION_LABELS[action]}</button>
 </form>
-<p><a href="/applications/${app.id}">Cancel and go back to application #${app.id}</a></p>`,
+<p><a href="/applications/${app.id}">Cancel and go back to ${applicantLabel(app)}</a></p>`,
   );
 }
 
 // ── Blacklist ────────────────────────────────────────────────────────────────
 
 export function blacklistPage(ctx: PageContext, data: { entries: BlacklistEntry[]; notice?: string | undefined; error?: string | undefined }): Html {
+  const canEdit = ctx.role === "user";
   return layout(
     "Blacklist",
     ctx,
@@ -272,21 +337,23 @@ ${message(data.notice, data.error)}
 ${
       data.entries.length === 0
         ? html`<p>The blacklist is empty.</p>`
-        : html`<table>
+        : html`<div class="scroll"><table>
   <caption>Blacklist entries (${data.entries.length})</caption>
-  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Reason</th><th scope="col">Added at</th><th scope="col">Remove</th></tr></thead>
+  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Reason</th><th scope="col">Added at</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
   <tbody>${data.entries.map(
     (e) => html`<tr>
     <td>${e.kind === "phone" ? "Phone" : "Andrew ID"}</td>
     <td>${e.kind === "phone" ? `+${e.value}` : e.value}</td>
-    <td>${e.reason ?? ""}</td>
+    <td dir="auto">${e.reason ?? ""}</td>
     <td>${formatLocal(e.createdAt, ctx.tz)}</td>
-    <td><a href="/blacklist/${e.id}/confirm-remove">Remove ${e.kind === "phone" ? "phone" : "Andrew ID"} ${e.value}</a></td>
+    ${canEdit ? html`<td><a href="/blacklist/${e.id}/confirm-remove">Remove ${e.kind === "phone" ? "phone" : "Andrew ID"} ${e.value}</a></td>` : ""}
   </tr>`,
   )}</tbody>
-</table>`
+</table></div>`
     }
-<h2>Add to the blacklist</h2>
+${
+      canEdit
+        ? html`<h2>Add to the blacklist</h2>
 <form method="post" action="/blacklist">
   <label for="kind">Kind</label>
   <select id="kind" name="kind" required>
@@ -296,15 +363,11 @@ ${
   <label for="value">Value (phone with country code, or Andrew ID)</label>
   <input id="value" name="value" required maxlength="100">
   <label for="reason">Reason</label>
-  <input id="reason" name="reason" maxlength="300">
-  <label for="bl-actor">Acting as</label>
-  <select id="bl-actor" name="actor" required>
-    <option value="">Choose who you are</option>
-    <option value="mo">Mo</option>
-    <option value="claude">Claude</option>
-  </select>
+  <input id="reason" name="reason" maxlength="300" dir="auto">
   <p><button type="submit">Add to blacklist</button></p>
-</form>`,
+</form>`
+        : html`<p><small>Only the user can change the blacklist.</small></p>`
+    }`,
   );
 }
 
@@ -316,12 +379,6 @@ export function blacklistConfirmRemovePage(ctx: PageContext, entry: BlacklistEnt
     html`<h1>Confirm: remove ${what} from the blacklist</h1>
 <p>Their future join requests will be screened normally again.</p>
 <form method="post" action="/blacklist/${entry.id}/remove">
-  <label for="rm-actor">Acting as</label>
-  <select id="rm-actor" name="actor" required>
-    <option value="">Choose who you are</option>
-    <option value="mo">Mo</option>
-    <option value="claude">Claude</option>
-  </select>
   <p><button type="submit">Confirm: remove ${what} from the blacklist</button></p>
 </form>
 <p><a href="/blacklist">Cancel and go back to the blacklist</a></p>`,

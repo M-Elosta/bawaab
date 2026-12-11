@@ -14,7 +14,7 @@ export function isReminderDue(app: Application, now: Date, afterHours: number): 
   return app.state === "WAITING_REPLY" && app.reminderSentAt === null && h !== undefined && h >= afterHours;
 }
 
-/** WAITING_REPLY, intro sent at least `deadlineHours` ago. NEEDS_REVIEW and FLAGGED never expire. */
+/** WAITING_REPLY, intro sent at least `deadlineHours` ago. NEEDS_REVIEW and NEEDS_HUMAN never expire. */
 export function isExpired(app: Application, now: Date, deadlineHours: number): boolean {
   const h = hoursSinceIntro(app, now);
   return app.state === "WAITING_REPLY" && h !== undefined && h >= deadlineHours;
