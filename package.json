@@ -14,10 +14,12 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "list-groups": "node --env-file-if-exists=.env scripts/list-groups.ts",
-    "log-events": "node --env-file-if-exists=.env scripts/log-events.ts"
+    "log-events": "node --env-file-if-exists=.env scripts/log-events.ts",
+    "daily-now": "node --env-file-if-exists=.env scripts/daily-now.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",
+    "adhan": "4.4.6",
     "baileys": "7.0.2",
     "better-sqlite3": "13.2.0",
     "hono": "5.0.1",
