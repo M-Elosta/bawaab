@@ -16,7 +16,7 @@ import {
   availableActions,
   DASHBOARD_ACTIONS,
   isDashboardAction,
-  isState,
+  isOpen,
   roleMay,
   type DashboardAction,
   type Permissions,
@@ -24,6 +24,9 @@ import {
   type State,
 } from "../core/states.ts";
 import { addDays, localYear } from "../core/time.ts";
+import { nearBlacklist, reviewWarnings } from "../core/checks.ts";
+import { randomBytes } from "node:crypto";
+import { WIPED } from "../db/queries.ts";
 import { normalizeEditedAnswer, primaryValues, validateFormFields } from "../core/form.ts";
 import { validateTiming } from "../core/timing.ts";
 import { parseStoredTexts, validateTexts } from "../core/texts.ts";
@@ -44,6 +47,15 @@ import {
 } from "./views-admin.ts";
 import {
   applicationPage,
+  bulkConfirmPage,
+  bulkResultPage,
+  DONE_STATES,
+  isTab,
+  messageConfirmPage,
+  newMarkerCode,
+  TABS,
+  type DirectoryLink,
+  type Tab,
   blacklistConfirmRemovePage,
   blacklistPage,
   confirmPage,
@@ -80,6 +92,7 @@ const DONE_MESSAGES: Record<string, string> = {
   needs_human: "Marked as needing a human.",
   note: "Note saved.",
   fields: "Fields saved.",
+  message: "Message queued. It will be sent after the usual random gap.",
   timing: "Timing saved.",
   texts: "Messages saved.",
   form: "Form fields saved.",
@@ -113,9 +126,16 @@ function str(value: unknown, max = 2000): string {
 }
 
 
-export function directoryUrl(template: string | undefined, andrewId: string | null): string | undefined {
-  if (!template || !andrewId) return undefined;
-  return template.replaceAll("{ANDREW_ID}", encodeURIComponent(andrewId));
+export const CMU_DIRECTORY = "https://www.cmu.edu/directory-contact";
+
+/**
+ * Where to look the Andrew ID up. With {ANDREW_ID} in DIRECTORY_LOOKUP_URL, a direct link;
+ * otherwise the search page as-is (the reviewer pastes the ID). Blank = the CMU directory search.
+ */
+export function directoryLink(template: string | undefined, andrewId: string | null): DirectoryLink {
+  const url = template || CMU_DIRECTORY;
+  if (andrewId && url.includes("{ANDREW_ID}")) return { url: url.replaceAll("{ANDREW_ID}", encodeURIComponent(andrewId)), mode: "template" };
+  return { url: url.replaceAll("{ANDREW_ID}", ""), mode: "page" };
 }
 
 export function createApp(deps: WebDeps): Hono<Env> {
@@ -230,37 +250,55 @@ export function createApp(deps: WebDeps): Hono<Env> {
   // ── Applications ───────────────────────────────────────────────────────────
 
   app.get("/", (c) => {
-    const tabParam = c.req.query("tab") ?? "NEEDS_REVIEW";
-    const tab: State | "ALL" = tabParam === "ALL" ? "ALL" : isState(tabParam) ? tabParam : "NEEDS_REVIEW";
+    const tab: Tab = isTab(c.req.query("tab")) ? (c.req.query("tab") as Tab) : "review";
     const groups = settings.groups.list();
-    const groupParam = c.req.query("group");
-    const group = groups.find((g) => g.jid === groupParam)?.jid;
-    const state = tab === "ALL" ? undefined : tab;
+    const group = groups.find((g) => g.jid === c.req.query("group"))?.jid;
+    const doneParam = c.req.query("done");
+    const doneState = tab === "done" ? DONE_STATES.find((st) => st === doneParam) : undefined;
+    const q = str(c.req.query("q"), 100);
     return c.html(
       homePage(ctx(c), {
         tab,
+        doneState,
+        q,
         group,
         groups: groups.map((g) => ({ jid: g.jid, name: g.name })),
         counts: repo.countByState(),
-        applications: group ? repo.listApplicationsInGroup(group, state) : repo.listApplications(state),
+        applications: repo.searchApplications({ states: doneState ? [doneState] : TABS[tab].states, groupJid: group, q }),
+        canBulkApprove: roleMay(c.get("role"), "approve", perms()),
       }),
     );
   });
 
+  const groupName = (jid: string) => settings.groups.get(jid)?.name ?? jid;
+
   const showApplication = (c: Context<Env>, id: number, extra: { notice?: string; error?: string } = {}, status: 200 | 400 | 409 | 502 = 200) => {
     const application = repo.getApplication(id);
     if (!application) return c.html(errorPage(ctx(c), "Not found", `There is no Applicant #${id}.`, { href: "/", label: "Back to applications" }), 404);
+    const warnings = reviewWarnings({
+      sameAndrewId: application.andrewId ? repo.othersWithAndrewId(application.andrewId, id) : [],
+      samePhone: application.phone ? repo.othersWithPhone(application.phone, id) : [],
+      nearBlacklisted: nearBlacklist(repo.listBlacklist(), { phone: application.phone, andrewId: application.andrewId }),
+    });
+    const blacklisted = repo.findBlacklisted({ phone: application.phone, andrewId: application.andrewId, groupJid: application.groupJid });
+    if (blacklisted && isOpen(application.state)) warnings.unshift(`Their ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"} is on the blacklist.`);
     return c.html(
-      applicationPage(ctx(c), {
-        app: application,
-        events: repo.listEvents(id),
-        messages: repo.listMessages(id),
-        fields: settings.groups.formFor(application.groupJid),
-        edits: repo.listFieldEdits(id),
-        actions: availableActions(application.state, c.get("role"), perms()),
-        directoryUrl: directoryUrl(config.DIRECTORY_LOOKUP_URL, application.andrewId),
-        ...extra,
-      }),
+      applicationPage(
+        { ...ctx(c), marker: newMarkerCode((n) => randomBytes(n)) },
+        {
+          app: application,
+          groupName: groupName(application.groupJid),
+          events: repo.listEvents(id),
+          messages: repo.listMessages(id),
+          fields: settings.groups.formFor(application.groupJid),
+          edits: repo.listFieldEdits(id),
+          actions: availableActions(application.state, c.get("role"), perms()),
+          directory: directoryLink(config.DIRECTORY_LOOKUP_URL, application.andrewId),
+          warnings,
+          canMessage: c.get("role") === "user",
+          ...extra,
+        },
+      ),
       status,
     );
   };
@@ -284,7 +322,19 @@ export function createApp(deps: WebDeps): Hono<Env> {
     if (!isDashboardAction(action)) return c.html(errorPage(ctx(c), "Unknown action", "That action does not exist.", back), 400);
     const problem = checkAction(role, application.state, action, note);
     if (problem) return c.html(errorPage(ctx(c), "Not possible", problem.text, back), problem.status);
-    return c.html(confirmPage(ctx(c), { app: application, action, note }));
+    const rejected = settings.groups.get(application.groupJid)?.texts.rejected;
+    return c.html(
+      confirmPage(ctx(c), {
+        app: application,
+        action,
+        note,
+        approvedMessage: action === "approve" ? bot.decisionMessage(application, "approved") : undefined,
+        reject:
+          action === "reject" && role === "user"
+            ? { rejectionText: bot.groupText(application.groupJid, (tx) => tx.rejected.text), sendByDefault: !!rejected?.on }
+            : undefined,
+      }),
+    );
   });
 
   app.post("/applications/:id/action", async (c) => {
@@ -300,7 +350,13 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const problem = checkAction(role, application.state, action, note ?? "");
     if (problem) return c.html(errorPage(ctx(c), "Not possible", `${problem.text} Nothing was changed.`, { href: `/applications/${id}`, label: `Back to Applicant #${id}` }), problem.status);
 
-    const result = await performAction(deps, id, action, role, note);
+    const sendMessage = role === "user" && action === "reject" && body.send_message === "1";
+    const messageText = str(body.message_text, 2000);
+    if (sendMessage && !messageText) return showApplication(c, id, { error: "The rejection message is empty. Nothing was changed." }, 400);
+    const result = await performAction(deps, id, action, role, note, {
+      alsoBlacklist: role === "user" && action === "reject" && body.also_blacklist === "1",
+      message: sendMessage ? messageText : null,
+    });
     if (result.ok) return c.redirect(`/applications/${id}?done=${action}`, 303);
     return showApplication(c, id, { error: result.error }, result.status);
   });
@@ -348,6 +404,66 @@ export function createApp(deps: WebDeps): Hono<Env> {
     // The history names the fields, never their values (typed by the applicant).
     repo.addEvent(id, role, "fields_edited", `Edited: ${changed.join(", ")}`);
     return c.redirect(`/applications/${id}?done=fields`, 303);
+  });
+
+  // ── Message applicant (user only) ─────────────────────────────────────────
+
+  app.get("/applications/:id/message", userOnly, (c) => {
+    const id = parseId(c.req.param("id"));
+    const application = id === undefined ? undefined : repo.getApplication(id);
+    if (!application) return c.notFound();
+    const text = str(c.req.query("text"), 2000);
+    if (!text) return showApplication(c, application.id, { error: "Write the message first." }, 400);
+    if (application.requesterJid === WIPED) return showApplication(c, application.id, { error: "Their WhatsApp ID was deleted after the retention period." }, 409);
+    return c.html(messageConfirmPage(ctx(c), { app: application, text }));
+  });
+
+  app.post("/applications/:id/message", userOnly, async (c) => {
+    const id = parseId(c.req.param("id"));
+    const application = id === undefined ? undefined : repo.getApplication(id);
+    if (!application) return c.notFound();
+    const text = str((await c.req.parseBody()).text, 2000);
+    if (!text || application.requesterJid === WIPED) return showApplication(c, application.id, { error: "Nothing to send. Nothing was changed." }, 400);
+    repo.enqueue({ kind: "message", toJid: application.requesterJid, body: text, applicationId: application.id });
+    repo.addEvent(application.id, "user", "message_queued", "A message from the user was queued");
+    return c.redirect(`/applications/${application.id}?done=message`, 303);
+  });
+
+  // ── Bulk approve ──────────────────────────────────────────────────────────
+
+  const bulkIds = (values: unknown): number[] => {
+    const list = Array.isArray(values) ? values : values === undefined ? [] : [values];
+    return [...new Set(list.map((v) => parseId(typeof v === "string" ? v : undefined)).filter((v): v is number => v !== undefined))].slice(0, 100);
+  };
+
+  app.get("/bulk-approve/confirm", (c) => {
+    if (!roleMay(c.get("role"), "approve", perms())) return c.html(errorPage(ctx(c), "Not possible", "Your login is not allowed to do this."), 403);
+    const apps = bulkIds(c.req.queries("id")).map((i) => repo.getApplication(i)).filter((a): a is NonNullable<typeof a> => !!a && a.state === "NEEDS_REVIEW");
+    if (apps.length === 0) return c.html(errorPage(ctx(c), "Nothing selected", "Tick at least one applicant in Needs review.", { href: "/?tab=review", label: "Back to Needs review" }), 400);
+    return c.html(bulkConfirmPage(ctx(c), { apps, groupName }));
+  });
+
+  app.post("/bulk-approve", async (c) => {
+    const role = c.get("role");
+    if (!roleMay(role, "approve", perms())) return c.html(errorPage(ctx(c), "Not possible", "Your login is not allowed to do this."), 403);
+    const body = await c.req.parseBody({ all: true });
+    const note = str(body.note, MAX_NOTE) || null;
+    const ids = bulkIds(body.id);
+    if (role === "agent" && !note) {
+      const apps = ids.map((i) => repo.getApplication(i)).filter((a): a is NonNullable<typeof a> => !!a && a.state === "NEEDS_REVIEW");
+      return c.html(bulkConfirmPage(ctx(c), { apps, groupName, error: "Write a note saying what you checked." }), 400);
+    }
+    const results: { id: number; ok: boolean; error?: string }[] = [];
+    for (const id of ids) {
+      const application = repo.getApplication(id);
+      if (!application || application.state !== "NEEDS_REVIEW") {
+        results.push({ id, ok: false, error: "it is no longer in Needs review" });
+        continue;
+      }
+      const r = await performAction(deps, id, "approve", role, note);
+      results.push(r.ok ? { id, ok: true } : { id, ok: false, error: r.error });
+    }
+    return c.html(bulkResultPage(ctx(c), results));
   });
 
   app.post("/applications/:id/note", async (c) => {
@@ -643,6 +759,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     action: DashboardAction,
     actor: Role,
     note: string | null,
+    opts: { alsoBlacklist?: boolean; message?: string | null } = {},
   ): Promise<{ ok: true } | { ok: false; error: string; status: 409 | 502 }> {
     const target = DASHBOARD_ACTIONS[action].to;
     if (action === "needs_human") {
@@ -654,22 +771,21 @@ export function createApp(deps: WebDeps): Hono<Env> {
         throw err;
       }
     }
-    const decision = action === "approve" ? "approve" : "reject";
-    const result = await bot.decide(id, decision, target, {
+    const application = d.repo.getApplication(id)!;
+    const result = await bot.decide(id, action === "approve" ? "approve" : "reject", target, {
       actor,
-      action: action === "approve" ? "approved" : action === "reject" ? "rejected" : "rejected_and_blacklisted",
+      action: action === "approve" ? "approved" : opts.alsoBlacklist ? "rejected_and_blacklisted" : "rejected",
       detail: note,
       note,
-      // The group's approved / rejected message, if it's switched on. Never after a blacklisting.
-      message: action === "approve" ? (bot.decisionMessage(d.repo.getApplication(id)!, "approved") ?? null) : action === "reject" ? (bot.decisionMessage(d.repo.getApplication(id)!, "rejected") ?? null) : null,
+      // Approve: the group's approved message if it's on. Reject: only what the user chose on the confirm page.
+      message: action === "approve" ? (bot.decisionMessage(application, "approved") ?? null) : (opts.message ?? null),
     });
-    if (action === "reject_blacklist" && (result.ok || result.cancelled)) {
-      const application = d.repo.getApplication(id);
+    if (opts.alsoBlacklist && (result.ok || result.cancelled)) {
       const reason = note ?? "Rejected and blacklisted from the dashboard";
-      if (application?.phone && d.repo.addBlacklist("phone", application.phone, reason)) {
+      if (application.phone && d.repo.addBlacklist("phone", application.phone, reason)) {
         d.repo.addEvent(id, actor, "blacklist_add", `phone ${application.phone}`);
       }
-      if (application?.andrewId && d.repo.addBlacklist("andrew_id", application.andrewId, reason)) {
+      if (application.andrewId && d.repo.addBlacklist("andrew_id", application.andrewId, reason)) {
         d.repo.addEvent(id, actor, "blacklist_add", "Their Andrew ID was added to the blacklist");
       }
     }

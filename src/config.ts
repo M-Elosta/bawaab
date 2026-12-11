@@ -38,7 +38,6 @@ const schema = z
     DASHBOARD_URL: z.url({ protocol: /^https?$/, error: "must be a full http(s) URL" }),
     DIRECTORY_LOOKUP_URL: z
       .url({ protocol: /^https?$/, error: "must be a full http(s) URL or blank" })
-      .refine((u) => u.includes("{ANDREW_ID}"), { error: "must contain {ANDREW_ID} where the Andrew ID goes" })
       .optional(),
     LAT: z.coerce.number({ error: "must be a number" }).min(-90).max(90).default(25.2854),
     LNG: z.coerce.number({ error: "must be a number" }).min(-180).max(180).default(51.531),

@@ -292,6 +292,41 @@ export class Repo {
     return (this.db.prepare(`SELECT * FROM applications WHERE state IN (${OPEN_LIST}) ORDER BY id`).all() as Row[]).map(toApplication);
   }
 
+  /** Other applications (any state) with this Andrew ID. */
+  othersWithAndrewId(andrewId: string, excludeId: number): { id: number; state: State }[] {
+    return this.db.prepare("SELECT id, state FROM applications WHERE andrew_id = ? AND id != ? ORDER BY id").all(andrewId, excludeId) as { id: number; state: State }[];
+  }
+
+  /** Other applications (any state) from this phone number. */
+  othersWithPhone(phone: string, excludeId: number): { id: number; state: State }[] {
+    return this.db.prepare("SELECT id, state FROM applications WHERE phone = ? AND id != ? ORDER BY id").all(phone, excludeId) as { id: number; state: State }[];
+  }
+
+  /**
+   * Applications in these states, optionally in one group, optionally matching a
+   * search on the name, Andrew ID or phone. Newest first.
+   */
+  searchApplications(opts: { states: readonly State[]; groupJid?: string | undefined; q?: string | undefined; limit?: number }): Application[] {
+    const where = [`state IN (${opts.states.map(() => "?").join(",")})`];
+    const params: unknown[] = [...opts.states];
+    if (opts.groupJid) {
+      where.push("group_jid = ?");
+      params.push(opts.groupJid);
+    }
+    const q = opts.q?.trim().toLowerCase();
+    if (q) {
+      const digits = q.replace(/[^0-9]/g, "");
+      where.push(`(LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(andrew_id) LIKE ? ESCAPE '\\'${digits.length >= 4 ? " OR phone LIKE ?" : ""})`);
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      params.push(like, like);
+      if (digits.length >= 4) params.push(`%${digits}%`);
+    }
+    params.push(opts.limit ?? 500);
+    return (this.db.prepare(`SELECT * FROM applications WHERE ${where.join(" AND ")} ORDER BY requested_at DESC, id DESC LIMIT ?`).all(...params) as Row[]).map(
+      toApplication,
+    );
+  }
+
   /** Applications in one group, newest first (for the group filter). */
   listApplicationsInGroup(groupJid: string, state?: State, limit = 500): Application[] {
     const rows = state

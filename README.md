@@ -114,8 +114,9 @@ Thank you, we received your details. We'll review your request soon.
 - Private intro message for every join request, with one reminder and automatic expiry after 3 days.
 - Freeform replies: no exact format and no re-asks. The whole conversation is saved and shown to the reviewer; fields that follow the form fill in by themselves (case, spacing, dashes, Arabic-Indic digits, two-digit years, `@andrew.cmu.edu`, values on the next line), and the reviewer can fix any field. Runs of 6 or more digits (student ID numbers) are never stored.
 - Settings for the form fields and the timing: delays are ranges with a fresh random value every time, up to 3 reminders, the reply deadline and the daily cap.
-- Web dashboard: counts, tabs per state, a page per applicant with full history, notes, and a link to the directory.
-- Approve and reject from the dashboard; the change happens in WhatsApp immediately.
+- Review page in clear sections: facts from WhatsApp, checks (a reused Andrew ID, a number that applied before, a near blacklist match), the conversation, the fields read from it, then the decision. Applicant text only ever appears between per-page random markers.
+- Tabs for Needs review, Needs a human, Waiting for reply and Done, with search by name, Andrew ID or phone (results show only "Applicant #N") and bulk approve.
+- Approve, reject (optionally blacklisting and sending the group's rejection message, editable), or message an applicant; the change happens in WhatsApp immediately.
 - Blacklist by phone number or Andrew ID, checked at request time, at reply time and every morning.
 - Notices approvals and rejections done by an admin inside WhatsApp, and requests the applicant withdrew.
 - Safe sending: one message at a time, a random pause between messages, and a daily cap. Queued messages survive a restart and are never sent twice.

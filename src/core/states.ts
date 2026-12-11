@@ -97,8 +97,8 @@ export const ACTOR_LABELS: Readonly<Record<Actor, string>> = {
 // and lists who may use it. The server enforces this, not just the page.
 export const DASHBOARD_ACTIONS = {
   approve: { from: ["NEEDS_REVIEW", "NEEDS_HUMAN"], to: "APPROVED", roles: ["user", "agent"] },
+  // Reject's confirm page can also blacklist and send the group's rejection message (user only).
   reject: { from: ["WAITING_REPLY", "NEEDS_REVIEW", "NEEDS_HUMAN"], to: "REJECTED", roles: ["user"] },
-  reject_blacklist: { from: ["WAITING_REPLY", "NEEDS_REVIEW", "NEEDS_HUMAN"], to: "REJECTED", roles: ["user"] },
   needs_human: { from: ["NEEDS_REVIEW"], to: "NEEDS_HUMAN", roles: ["agent", "user"] },
 } as const satisfies Record<string, { from: readonly State[]; to: State; roles: readonly Role[] }>;
 

@@ -328,11 +328,11 @@ describe("several groups", () => {
     const t = await twoGroups();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: "2@lid", action: "created" });
-    const all = await (await t.web().request("/?tab=WAITING_REPLY")).text();
+    const all = await (await t.web().request("/?tab=waiting")).text();
     expect(all).toContain("<th scope=\"col\">Group</th>");
     expect(all).toContain(">Applicant #1</a>");
     expect(all).toContain(">Applicant #2</a>");
-    const one = await (await t.web().request(`/?tab=WAITING_REPLY&group=${encodeURIComponent(NEW_GROUP)}`)).text();
+    const one = await (await t.web().request(`/?tab=waiting&group=${encodeURIComponent(NEW_GROUP)}`)).text();
     expect(one).not.toContain(">Applicant #1</a>");
     expect(one).toContain(">Applicant #2</a>");
   });

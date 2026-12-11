@@ -41,18 +41,17 @@ describe("state machine", () => {
   });
 
   it("offers the right buttons per state", () => {
-    expect(availableActions("WAITING_REPLY")).toEqual(["reject", "reject_blacklist"]);
-    expect(availableActions("NEEDS_REVIEW")).toEqual(["approve", "reject", "reject_blacklist", "needs_human"]);
-    expect(availableActions("NEEDS_HUMAN")).toEqual(["approve", "reject", "reject_blacklist"]);
+    expect(availableActions("WAITING_REPLY")).toEqual(["reject"]);
+    expect(availableActions("NEEDS_REVIEW")).toEqual(["approve", "reject", "needs_human"]);
+    expect(availableActions("NEEDS_HUMAN")).toEqual(["approve", "reject"]);
     expect(availableActions("APPROVED")).toEqual([]);
   });
 
   it("limits what the AI agent may do", () => {
     const off = { agentMayReject: false };
     expect(availableActions("NEEDS_REVIEW", "agent", off)).toEqual(["approve", "needs_human"]);
-    expect(availableActions("NEEDS_REVIEW", "user", off)).toEqual(["approve", "reject", "reject_blacklist", "needs_human"]);
+    expect(availableActions("NEEDS_REVIEW", "user", off)).toEqual(["approve", "reject", "needs_human"]);
     expect(roleMay("agent", "reject", off)).toBe(false);
     expect(roleMay("agent", "reject", { agentMayReject: true })).toBe(true);
-    expect(roleMay("agent", "reject_blacklist", { agentMayReject: true })).toBe(false); // blacklisting stays with the user
   });
 });

@@ -149,10 +149,10 @@ describe("editing applicant fields", () => {
     expect(event).toMatchObject({ actor: "agent", action: "fields_edited" });
     expect(event.detail).not.toContain("aali");
     const page = await (await t.web("user").request(`/applications/${id}`)).text();
-    const box = page.slice(page.indexOf('<section class="untrusted"'), page.indexOf("</section>"));
-    expect(box).toContain('changed from "<span dir="auto">aali</span>" to "<span dir="auto">aali2</span>"');
-    expect(box).toContain("edited by AI agent");
-    expect(page.slice(page.indexOf("</section>"))).not.toContain("aali");
+    const box = page.slice(page.indexOf('id="read-fields"'), page.indexOf('id="decide"'));
+    expect(box).toMatch(/Andrew ID \(the part before @andrew\.cmu\.edu\) changed from <span class="ut">.*aali.*<\/span> to <span class="ut">.*aali2/s);
+    expect(box).toContain("Source: edited by AI agent");
+    expect(page.slice(page.indexOf('id="decide"'))).not.toContain("aali");
   });
 
   it("refuses an invalid Andrew ID and saves nothing; their messages can't be edited", async () => {

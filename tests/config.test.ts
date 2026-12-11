@@ -104,8 +104,8 @@ describe("parseConfig", () => {
     expect(msg).toContain("REMINDER_AFTER_HOURS:");
   });
 
-  it("requires {ANDREW_ID} in the directory URL template", () => {
-    expect(errorOf({ ...valid, DIRECTORY_LOOKUP_URL: "https://directory.example.edu/search" })).toContain("{ANDREW_ID}");
+  it("accepts a directory URL with or without {ANDREW_ID}", () => {
+    expect(parseConfig({ ...valid, DIRECTORY_LOOKUP_URL: "https://www.cmu.edu/directory-contact" }).DIRECTORY_LOOKUP_URL).toBe("https://www.cmu.edu/directory-contact");
     expect(parseConfig({ ...valid, DIRECTORY_LOOKUP_URL: "https://directory.example.edu/?q={ANDREW_ID}" }).DIRECTORY_LOOKUP_URL).toContain(
       "{ANDREW_ID}",
     );
