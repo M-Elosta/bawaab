@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { migrate, openDb } from "../src/db/connection.ts";
-import { Repo, TransitionError } from "../src/db/queries.ts";
+import { Repo, TransitionError, WIPED } from "../src/db/queries.ts";
 
 function setup(start = "2026-12-01T00:00:00.000Z") {
   let now = new Date(start);
@@ -105,18 +105,28 @@ describe("applications", () => {
     expect(repo.getApplication(app.id)?.name).toBe(evil);
   });
 
-  it("wipes personal fields of old closed applications only", () => {
+  it("wipes everything personal of old closed applications only", () => {
     const { repo, advance } = setup();
-    const closed = repo.createApplication({ groupJid: G, requesterJid: "1@lid", state: "WAITING_REPLY", actor: "bot" });
+    const closed = repo.createApplication({ groupJid: G, requesterJid: "1@lid", phone: "97411111111", state: "WAITING_REPLY", actor: "bot" });
     repo.transition(closed.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", fields: { name: "A", andrewId: "aa", gradYear: 2027, rawReply: "raw" } });
-    repo.transition(closed.id, "REJECTED", { actor: "mo", action: "rejected" });
-    const approved = repo.createApplication({ groupJid: G, requesterJid: "2@lid", state: "WAITING_REPLY", actor: "bot" });
+    repo.transition(closed.id, "REJECTED", { actor: "mo", action: "rejected", detail: "note about 97411111111", fields: { note: "secret note" } });
+    repo.addBlacklist("phone", "97411111111", "spam");
+    const approved = repo.createApplication({ groupJid: G, requesterJid: "2@lid", phone: "97422222222", state: "WAITING_REPLY", actor: "bot" });
     repo.transition(approved.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", fields: { name: "B" } });
     repo.transition(approved.id, "APPROVED", { actor: "mo", action: "approved" });
     advance(31 * 86_400_000);
-    expect(repo.wipeClosedBefore(new Date(repo.now().getTime() - 30 * 86_400_000).toISOString())).toBe(1);
-    expect(repo.getApplication(closed.id)).toMatchObject({ name: null, andrewId: null, gradYear: null, rawReply: null, state: "REJECTED" });
-    expect(repo.getApplication(approved.id)?.name).toBe("B");
+    const cutoff = new Date(repo.now().getTime() - 30 * 86_400_000).toISOString();
+    expect(repo.wipeClosedBefore(cutoff)).toBe(1);
+    expect(repo.wipeClosedBefore(cutoff)).toBe(0); // nothing left to wipe
+    expect(repo.getApplication(closed.id)).toMatchObject({
+      name: null, andrewId: null, gradYear: null, rawReply: null, phone: null, note: null, requesterJid: WIPED, state: "REJECTED",
+    });
+    expect(repo.getApplication(closed.id)?.decidedAt).not.toBeNull();
+    const events = repo.listEvents(closed.id);
+    expect(events.map((e) => e.action)).toEqual(["requested", "replied", "rejected"]); // history kept
+    expect(events.every((e) => e.detail === null)).toBe(true); // free text gone
+    expect(repo.findBlacklisted({ phone: "97411111111" })?.reason).toBe("spam"); // blacklist keeps its copy
+    expect(repo.getApplication(approved.id)).toMatchObject({ name: "B", phone: "97422222222" });
   });
 });
 

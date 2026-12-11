@@ -6,7 +6,7 @@ import { html } from "hono/html";
 import type { BlacklistEntry } from "../core/blacklist.ts";
 import { STATE_LABELS, STATES, type DashboardAction, type State } from "../core/states.ts";
 import { formatLocal } from "../core/time.ts";
-import type { AppEvent, Application } from "../db/queries.ts";
+import { WIPED, type AppEvent, type Application } from "../db/queries.ts";
 
 type Html = ReturnType<typeof html>;
 
@@ -138,7 +138,7 @@ function applicationsTable(ctx: PageContext, caption: string, apps: Application[
   return html`<table>
   <caption>${caption}</caption>
   <thead><tr>
-    <th scope="col">ID</th><th scope="col">Name</th><th scope="col">Andrew ID</th><th scope="col">Grad year</th>
+    <th scope="col">ID</th><th scope="col">Name (typed by applicant, untrusted)</th><th scope="col">Andrew ID</th><th scope="col">Grad year</th>
     <th scope="col">Phone</th><th scope="col">Requested at</th><th scope="col">State</th>
   </tr></thead>
   <tbody>${apps.map(
@@ -177,11 +177,11 @@ export function applicationPage(
 ${message(data.notice, data.error)}
 <dl class="fields">
   <dt>State</dt><dd>${STATE_LABELS[app.state]}</dd>
-  <dt>Name</dt><dd>${app.name ?? "(not given)"}</dd>
+  <dt>Name (typed by applicant, untrusted)</dt><dd>${app.name ?? "(not given)"}</dd>
   <dt>Andrew ID</dt><dd>${app.andrewId ?? "(not given)"}</dd>
   <dt>Graduation year</dt><dd>${app.gradYear ?? "(not given)"}</dd>
   <dt>Phone</dt><dd>${phoneText(app)}</dd>
-  <dt>WhatsApp ID</dt><dd>${app.requesterJid}</dd>
+  <dt>WhatsApp ID</dt><dd>${app.requesterJid === WIPED ? "(deleted after the retention period)" : app.requesterJid}</dd>
   <dt>Requested at</dt><dd>${t(app.requestedAt)}</dd>
   <dt>Intro sent at</dt><dd>${t(app.introSentAt)}</dd>
   <dt>Reminder sent at</dt><dd>${t(app.reminderSentAt)}</dd>

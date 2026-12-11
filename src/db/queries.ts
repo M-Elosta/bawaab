@@ -71,6 +71,9 @@ const COLUMNS: Record<keyof ApplicationUpdate, string> = {
   note: "note",
 };
 
+/** Stands in for the WhatsApp ID after a retention wipe (the column can't be empty). */
+export const WIPED = "wiped";
+
 const OPEN_LIST = OPEN_STATES.map((s) => `'${s}'`).join(",");
 
 type Row = Record<string, unknown>;
@@ -247,15 +250,34 @@ export class Repo {
     })();
   }
 
-  /** Retention: blank personal fields of closed applications decided before the cutoff. Returns how many. */
+  /**
+   * Retention: for closed applications (rejected, expired, cancelled) decided before the cutoff,
+   * remove everything personal: name, Andrew ID, year, raw reply, phone, WhatsApp ID and note,
+   * plus the free-text details of their events (which can hold notes or phone numbers).
+   * The row keeps its state and dates for counts. The blacklist keeps its own copy.
+   * Returns how many applications were wiped.
+   */
   wipeClosedBefore(cutoffIso: string): number {
-    return this.db
-      .prepare(
-        `UPDATE applications SET name = NULL, andrew_id = NULL, grad_year = NULL, raw_reply = NULL
-         WHERE state IN ('REJECTED','EXPIRED','CANCELLED') AND decided_at < ?
-           AND (name IS NOT NULL OR andrew_id IS NOT NULL OR grad_year IS NOT NULL OR raw_reply IS NOT NULL)`,
-      )
-      .run(cutoffIso).changes;
+    return this.db.transaction(() => {
+      const ids = (
+        this.db
+          .prepare(
+            `SELECT id FROM applications
+             WHERE state IN ('REJECTED','EXPIRED','CANCELLED') AND decided_at < ? AND requester_jid != ?`,
+          )
+          .all(cutoffIso, WIPED) as { id: number }[]
+      ).map((r) => r.id);
+      const wipeApp = this.db.prepare(
+        `UPDATE applications SET name = NULL, andrew_id = NULL, grad_year = NULL, raw_reply = NULL,
+           phone = NULL, requester_jid = ?, note = NULL WHERE id = ?`,
+      );
+      const wipeEvents = this.db.prepare("UPDATE events SET detail = NULL WHERE application_id = ?");
+      for (const id of ids) {
+        wipeApp.run(WIPED, id);
+        wipeEvents.run(id);
+      }
+      return ids.length;
+    })();
   }
 
   // ── Events ───────────────────────────────────────────────────────────────
