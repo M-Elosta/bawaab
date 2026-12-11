@@ -1,0 +1,16 @@
+services:
+  bawwab:
+    build: .
+    image: bawwab:local
+    container_name: bawwab
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      TZ: ${TZ:-Asia/Qatar}
+    ports:
+      # Only this machine can reach the dashboard. Tailscale serve exposes it to your tailnet.
+      - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
+    volumes:
+      # The WhatsApp login (data/auth/) and the database. Back this folder up.
+      - ./data:/app/data
