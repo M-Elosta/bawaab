@@ -1,8 +1,10 @@
-// Boot: config, data folder, WhatsApp connection.
+// Boot: config, data folder, database, WhatsApp connection.
 import { BaileysWhatsApp } from "./bot/whatsapp-baileys.ts";
 import { ConfigError, formatConfigSummary, parseConfig } from "./config.ts";
+import { openDb } from "./db/connection.ts";
+import { Repo } from "./db/queries.ts";
 import { createLogger } from "./logger.ts";
-import { AUTH_DIR, ensureDataDirs } from "./paths.ts";
+import { AUTH_DIR, DB_PATH, ensureDataDirs } from "./paths.ts";
 
 let config;
 try {
@@ -18,6 +20,8 @@ console.log(formatConfigSummary(config));
 
 ensureDataDirs();
 const logger = createLogger();
+const repo = new Repo(openDb(DB_PATH));
+logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "database ready");
 
 const wa = new BaileysWhatsApp({
   authDir: AUTH_DIR,
