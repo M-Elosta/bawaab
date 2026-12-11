@@ -1,0 +1,72 @@
+// Boot: config, data folder, database, bot, outbox worker, dashboard, daily job.
+import { Bot } from "./bot/handlers.ts";
+import { OutboxWorker } from "./bot/outbox.ts";
+import { BaileysWhatsApp } from "./bot/whatsapp-baileys.ts";
+import { ConfigError, formatConfigSummary, parseConfig, type Config } from "./config.ts";
+import { openDb } from "./db/connection.ts";
+import { Repo } from "./db/queries.ts";
+import { createLogger } from "./logger.ts";
+import { AUTH_DIR, DB_PATH, ensureDataDirs } from "./paths.ts";
+import { DailyScheduler } from "./scheduler/daily.ts";
+import { createApp, startServer } from "./web/server.ts";
+
+let config: Config;
+try {
+  config = parseConfig(process.env);
+} catch (err) {
+  if (err instanceof ConfigError) {
+    console.error(err.message);
+    process.exit(1);
+  }
+  throw err;
+}
+console.log(formatConfigSummary(config));
+
+ensureDataDirs();
+const logger = createLogger();
+const repo = new Repo(openDb(DB_PATH));
+logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "database ready");
+
+let bot: Bot | undefined;
+let reconciledAtStartup = false;
+
+const wa = new BaileysWhatsApp({
+  authDir: AUTH_DIR,
+  logger,
+  onStopped: (reason) => logger.error(`WhatsApp stopped: ${reason}`),
+  events: {
+    onJoinRequest: (event) => bot?.handleJoinRequest(event),
+    onParticipantsAdded: (event) => bot?.handleParticipantsAdded(event),
+    onText: (message) => bot?.handleText(message),
+    async onConnected() {
+      if (!reconciledAtStartup && bot) {
+        reconciledAtStartup = true;
+        await bot.reconcile();
+      }
+    },
+  },
+});
+bot = new Bot({ repo, wa, config, logger });
+
+const outbox = new OutboxWorker({ repo, wa, config, logger });
+void outbox.run();
+
+const daily = new DailyScheduler({ repo, bot, wa, config, logger });
+daily.start();
+
+const server = startServer(createApp({ repo, bot, wa, config, logger }), config.HOST, config.PORT, logger);
+
+await wa.start();
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    logger.info(`${signal} received, shutting down`);
+    outbox.stop();
+    daily.stop();
+    server.close();
+    void wa.stop().finally(() => {
+      repo.db.close();
+      process.exit(0);
+    });
+  });
+}

@@ -1,0 +1,270 @@
+// The real WhatsApp connection, using Baileys 7. This is the only file that
+// imports Baileys. It turns Baileys events into our own small event types
+// (see whatsapp.ts) and handles QR login, saving the login, and reconnecting.
+import makeWASocket, {
+  Browsers,
+  areJidsSameUser,
+  fetchLatestBaileysVersion,
+  isJidBroadcast,
+  isJidGroup,
+  isJidNewsletter,
+  isJidStatusBroadcast,
+  isLidUser,
+  isPnUser,
+  jidDecode,
+  jidNormalizedUser,
+  makeCacheableSignalKeyStore,
+  normalizeMessageContent,
+  useMultiFileAuthState,
+  type WASocket,
+} from "baileys";
+import qrcode from "qrcode-terminal";
+import type { Logger } from "../logger.ts";
+import { decideReconnect } from "./reconnect.ts";
+import type { GroupInfo, Person, RequestActionResult, WhatsApp, WhatsAppEvents } from "./whatsapp.ts";
+
+export interface BaileysOptions {
+  authDir: string;
+  logger: Logger;
+  events?: Partial<WhatsAppEvents>;
+  /** Baileys is very chatty. "warn" by default; "debug" or "trace" to see everything. */
+  baileysLogLevel?: string;
+  /** Called with every raw Baileys event. Used by `npm run log-events`. */
+  onRawEvent?: (name: string, payload: unknown) => void;
+  /** Called when the connection stops for good (logged out, replaced, banned). */
+  onStopped?: (reason: string) => void;
+}
+
+export class BaileysWhatsApp implements WhatsApp {
+  private sock: WASocket | undefined;
+  private connected = false;
+  private failedAttempts = 0;
+  private stopped = false;
+  private readonly baileysLogger: Logger;
+  private readonly opts: BaileysOptions;
+
+  constructor(opts: BaileysOptions) {
+    this.opts = opts;
+    this.baileysLogger = opts.logger.child({ module: "baileys" }, { level: opts.baileysLogLevel ?? "warn" });
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    await this.connect();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.connected = false;
+    await this.sock?.end(undefined);
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  ownJids(): string[] {
+    const user = this.sock?.user;
+    return [user?.id, user?.lid, user?.phoneNumber]
+      .filter((j): j is string => !!j)
+      .map((j) => jidNormalizedUser(j));
+  }
+
+  async sendText(toJid: string, text: string): Promise<void> {
+    await this.requireSocket().sendMessage(toJid, { text });
+  }
+
+  async listJoinRequests(groupJid: string): Promise<Person[]> {
+    const rows = await this.requireSocket().groupRequestParticipantsList(groupJid);
+    this.opts.logger.debug({ rows }, "raw join request list");
+    return rows
+      .filter((r) => !!r.jid)
+      .map((r) => ({ jid: jidNormalizedUser(r.jid), altJid: r.phone_number ? jidNormalizedUser(r.phone_number) : undefined }));
+  }
+
+  async listGroupMembers(groupJid: string): Promise<Person[]> {
+    const meta = await this.requireSocket().groupMetadata(groupJid);
+    return meta.participants.map((p) => ({
+      jid: jidNormalizedUser(p.id),
+      altJid: p.phoneNumber ? jidNormalizedUser(p.phoneNumber) : p.lid ? jidNormalizedUser(p.lid) : undefined,
+    }));
+  }
+
+  async updateJoinRequest(
+    groupJid: string,
+    requesterJid: string,
+    action: "approve" | "reject",
+  ): Promise<RequestActionResult> {
+    const sock = this.requireSocket();
+    let error: string;
+    try {
+      const results = await sock.groupRequestParticipantsUpdate(groupJid, [requesterJid], action);
+      const status = results[0]?.status;
+      if (status === "200") return { ok: true };
+      error = `WhatsApp answered with code ${status ?? "(none)"}`;
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    // Find out whether the request still exists, so we can tell "gone" from other errors.
+    let gone = false;
+    try {
+      const pending = await this.listJoinRequests(groupJid);
+      gone = !pending.some((p) => areJidsSameUser(p.jid, requesterJid) || areJidsSameUser(p.altJid, requesterJid));
+    } catch {
+      // Could not check. Report the original error.
+    }
+    return { ok: false, gone, error };
+  }
+
+  async phoneForJid(jid: string): Promise<string | undefined> {
+    if (isPnUser(jid)) return jidDecode(jid)?.user;
+    if (isLidUser(jid)) {
+      const pn = await this.sock?.signalRepository.lidMapping.getPNForLID(jid);
+      if (pn) return jidDecode(pn)?.user;
+    }
+    return undefined;
+  }
+
+  async listGroups(): Promise<GroupInfo[]> {
+    const sock = this.requireSocket();
+    const groups = await sock.groupFetchAllParticipating();
+    const me = sock.user;
+    const isMe = (jid: string | undefined) =>
+      !!jid && (areJidsSameUser(jid, me?.id) || areJidsSameUser(jid, me?.lid) || areJidsSameUser(jid, me?.phoneNumber));
+    return Object.values(groups).map((g) => ({
+      jid: g.id,
+      name: g.subject,
+      size: g.participants.length,
+      botIsAdmin: g.participants.some((p) => !!p.admin && (isMe(p.id) || isMe(p.phoneNumber) || isMe(p.lid))),
+      approvalRequired: !!g.joinApprovalMode,
+    }));
+  }
+
+  private requireSocket(): WASocket {
+    if (!this.sock || !this.connected) throw new Error("WhatsApp is not connected right now.");
+    return this.sock;
+  }
+
+  private async connect(): Promise<void> {
+    const { logger } = this.opts;
+    const { state, saveCreds } = await useMultiFileAuthState(this.opts.authDir);
+    const { version, error } = await fetchLatestBaileysVersion();
+    if (error) logger.warn("Could not fetch the latest WhatsApp Web version, using the one bundled with Baileys.");
+
+    const sock = makeWASocket({
+      version,
+      logger: this.baileysLogger,
+      auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, this.baileysLogger) },
+      browser: Browsers.ubuntu("Chrome"),
+      // Don't show as "online": the phone keeps getting notifications, and it looks less like a bot.
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      shouldIgnoreJid: (jid) => isJidBroadcast(jid) || isJidNewsletter(jid),
+    });
+    this.sock = sock;
+
+    sock.ev.process(async (events) => {
+      if (sock !== this.sock) return; // events from an old socket after a reconnect
+
+      if (this.opts.onRawEvent) {
+        for (const [name, payload] of Object.entries(events)) this.opts.onRawEvent(name, payload);
+      }
+
+      if (events["creds.update"]) await saveCreds();
+
+      const update = events["connection.update"];
+      if (update) {
+        if (update.qr) this.showQr(update.qr);
+        if (update.connection === "open") {
+          this.connected = true;
+          this.failedAttempts = 0;
+          logger.info({ me: this.ownJids() }, "WhatsApp connected");
+          await this.safely("onConnected", () => this.opts.events?.onConnected?.());
+        }
+        if (update.connection === "close") this.onClose(update.lastDisconnect?.error);
+      }
+
+      const join = events["group.join-request"];
+      if (join) {
+        logger.info({ group: join.id, participant: join.participant, participantPn: join.participantPn, action: join.action }, "join request event");
+        await this.safely("onJoinRequest", () =>
+          this.opts.events?.onJoinRequest?.({
+            groupJid: join.id,
+            requesterJid: jidNormalizedUser(join.participant),
+            phoneJid: join.participantPn ? jidNormalizedUser(join.participantPn) : undefined,
+            action: join.action,
+          }),
+        );
+      }
+
+      const participants = events["group-participants.update"];
+      if (participants && participants.action === "add") {
+        await this.safely("onParticipantsAdded", () =>
+          this.opts.events?.onParticipantsAdded?.({
+            groupJid: participants.id,
+            participants: participants.participants.map((p) => ({
+              jid: jidNormalizedUser(p.id),
+              altJid: p.phoneNumber ? jidNormalizedUser(p.phoneNumber) : p.lid ? jidNormalizedUser(p.lid) : undefined,
+            })),
+          }),
+        );
+      }
+
+      const upsert = events["messages.upsert"];
+      if (upsert && upsert.type === "notify") {
+        for (const msg of upsert.messages) {
+          const from = msg.key.remoteJid;
+          // Only private text messages from other people.
+          if (!from || msg.key.fromMe) continue;
+          if (isJidGroup(from) || isJidBroadcast(from) || isJidStatusBroadcast(from) || isJidNewsletter(from)) continue;
+          const content = normalizeMessageContent(msg.message);
+          const text = content?.conversation ?? content?.extendedTextMessage?.text;
+          if (typeof text !== "string" || text.length === 0) continue; // media, reactions, stubs...
+          const alt = msg.key.remoteJidAlt;
+          await this.safely("onText", () =>
+            this.opts.events?.onText?.({
+              fromJid: jidNormalizedUser(from),
+              altJid: alt ? jidNormalizedUser(alt) : undefined,
+              text,
+            }),
+          );
+        }
+      }
+    });
+  }
+
+  private onClose(error: unknown): void {
+    this.connected = false;
+    if (this.stopped) return;
+    const statusCode = (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+    const decision = decideReconnect(statusCode, this.failedAttempts);
+    if (decision.action === "stop") {
+      this.stopped = true;
+      this.opts.logger.error({ statusCode }, decision.reason);
+      this.opts.onStopped?.(decision.reason);
+      return;
+    }
+    this.failedAttempts++;
+    this.opts.logger.warn({ statusCode, retryInMs: decision.delayMs }, "WhatsApp connection closed, reconnecting");
+    setTimeout(() => {
+      if (this.stopped) return;
+      this.connect().catch((err: unknown) => {
+        this.opts.logger.error({ err }, "reconnect failed");
+        this.onClose(undefined);
+      });
+    }, decision.delayMs);
+  }
+
+  private showQr(qr: string): void {
+    console.log("\nScan this QR code with the bot's phone: WhatsApp > Settings > Linked devices > Link a device\n");
+    qrcode.generate(qr, { small: true });
+  }
+
+  private async safely(what: string, fn: () => unknown): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      this.opts.logger.error({ err }, `error in ${what}`);
+    }
+  }
+}

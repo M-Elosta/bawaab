@@ -1,0 +1,25 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# Runtime data: SQLite DB and the WhatsApp login (data/auth/). Never commit.
+data/
+*.db
+*.db-*
+auth/
+auth_info*/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+logs/
+*.log
+
+# OS and editor junk
+.DS_Store
+.vscode/
+.idea/
