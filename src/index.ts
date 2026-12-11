@@ -8,6 +8,7 @@ import { Repo } from "./db/queries.ts";
 import { createLogger } from "./logger.ts";
 import { AUTH_DIR, DB_PATH, ensureDataDirs } from "./paths.ts";
 import { DailyScheduler } from "./scheduler/daily.ts";
+import { Settings } from "./settings.ts";
 import { createApp, startServer } from "./web/server.ts";
 
 let config: Config;
@@ -46,15 +47,17 @@ const wa = new BaileysWhatsApp({
     },
   },
 });
-bot = new Bot({ repo, wa, config, logger });
+const settings = new Settings(repo, config);
+logger.info({ group: settings.groupJid() ?? null, from: settings.source() }, "guarded group");
+bot = new Bot({ repo, wa, config, settings, logger });
 
 const outbox = new OutboxWorker({ repo, wa, config, logger });
 void outbox.run();
 
-const daily = new DailyScheduler({ repo, bot, wa, config, logger });
+const daily = new DailyScheduler({ repo, bot, wa, config, settings, logger });
 daily.start();
 
-const server = startServer(createApp({ repo, bot, wa, config, logger }), config.HOST, config.PORT, logger);
+const server = startServer(createApp({ repo, bot, wa, settings, config, logger }), config.HOST, config.PORT, logger);
 
 await wa.start();
 

@@ -6,6 +6,7 @@ import { parseConfig } from "../src/config.ts";
 import { openDb } from "../src/db/connection.ts";
 import { Repo } from "../src/db/queries.ts";
 import { createLogger } from "../src/logger.ts";
+import { Settings } from "../src/settings.ts";
 
 export const GROUP = "120363000000000000@g.us";
 
@@ -25,7 +26,8 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
   const sleep = async (ms: number) => {
     sleeps.push(ms);
   };
-  const bot = new Bot({ repo, wa, config, logger, sleep });
+  const settings = new Settings(repo, config);
+  const bot = new Bot({ repo, wa, config, settings, logger, sleep });
   const outbox = new OutboxWorker({ repo, wa, config, logger, sleep, random: () => 0.5 });
   const advance = (ms: number) => {
     clock.now = new Date(clock.now.getTime() + ms);
@@ -37,7 +39,7 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
   const flush = async () => {
     for (let i = 0; i < 100; i++) if ((await outbox.step()) === "idle") break;
   };
-  return { clock, config, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush };
+  return { clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush };
 }
 
 export const HOUR = 3_600_000;

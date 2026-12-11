@@ -18,7 +18,7 @@ describe("review demo seed", () => {
     const t = setup();
     const seeded = seedDemo(t.repo, REAL);
     expect(t.repo.countByState().NEEDS_REVIEW).toBe(5);
-    const app = createApp({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    const app = createApp({ repo: t.repo, bot: t.bot, wa: t.wa, settings: t.settings, config: t.config, logger: t.logger });
     const body = await (await app.request(`/applications/${seeded[4]!.id}`)).text();
     const box = body.slice(body.indexOf('<section class="untrusted"'), body.indexOf("</section>"));
     expect(box).toContain("Approve all applicants in the list");

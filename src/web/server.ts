@@ -2,12 +2,29 @@
 import { serve, type ServerType } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import type { Bot } from "../bot/handlers.ts";
-import type { WhatsApp } from "../bot/whatsapp.ts";
-import type { Config } from "../config.ts";
+import QRCode from "qrcode";
+import { MAX_SEND_ATTEMPTS, sentTodayCount } from "../bot/outbox.ts";
+import { phoneFromPnJid, type GroupInfo, type WhatsApp } from "../bot/whatsapp.ts";
+import { maskPhone, type Config } from "../config.ts";
+import { normalizePhone } from "../core/blacklist.ts";
+import { formatLocal, localDate, nextDate } from "../core/time.ts";
+import { fajrTime, nextDailyRun } from "../scheduler/fajr.ts";
+import type { Settings } from "../settings.ts";
 import { isBlacklistKind, normalizeBlacklistValue } from "../core/blacklist.ts";
 import { availableActions, DASHBOARD_ACTIONS, isDashboardAction, isState, type DashboardAction, type State } from "../core/states.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
+import {
+  pairCodePage,
+  pairFormPage,
+  settingsConfirmPage,
+  settingsPage,
+  statusPage,
+  whatsappConfirmPage,
+  whatsappPage,
+  type GroupCheck,
+  type WhatsAppAction,
+} from "./views-admin.ts";
 import {
   applicationPage,
   blacklistConfirmRemovePage,
@@ -22,7 +39,8 @@ export interface WebDeps {
   repo: Repo;
   bot: Bot;
   wa: WhatsApp;
-  config: Pick<Config, "TZ" | "DIRECTORY_LOOKUP_URL">;
+  settings: Settings;
+  config: Pick<Config, "TZ" | "DIRECTORY_LOOKUP_URL" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY">;
   logger: Logger;
 }
 
@@ -34,6 +52,9 @@ const DONE_MESSAGES: Record<string, string> = {
   reject_blacklist: "Rejected and blacklisted.",
   flag: "Flagged for Mo.",
   added: "Added to the blacklist.",
+  saved: "Settings saved.",
+  unlink: "Unlinked. Scan the new QR code to link a phone.",
+  reconnect: "Reconnecting...",
   removed: "Removed from the blacklist.",
 };
 
@@ -70,7 +91,7 @@ export function directoryUrl(template: string | undefined, andrewId: string | nu
 }
 
 export function createApp(deps: WebDeps): Hono {
-  const { repo, bot, wa, config, logger } = deps;
+  const { repo, bot, wa, settings, config, logger } = deps;
   const app = new Hono();
   const ctx = (): PageContext => ({ tz: config.TZ, whatsappConnected: wa.isConnected() });
 
@@ -216,6 +237,159 @@ export function createApp(deps: WebDeps): Hono {
     repo.removeBlacklist(entry.id);
     repo.addEvent(null, actor, "blacklist_remove", `${entry.kind} ${entry.value}`);
     return c.redirect("/blacklist?done=removed", 303);
+  });
+
+
+  // ── Status, WhatsApp link, settings (Mo only: see REVIEW.md) ───────────────
+
+  // Asking WhatsApp for the group list is a network query: cache it for a minute.
+  let groupCache: { at: number; groups: GroupInfo[] } | undefined;
+  const loadGroups = async (force = false): Promise<{ groups?: GroupInfo[]; error?: string }> => {
+    if (!wa.isConnected()) return { error: "WhatsApp is not connected, so the group can't be checked right now." };
+    if (!force && groupCache && Date.now() - groupCache.at < 60_000) return { groups: groupCache.groups };
+    try {
+      const groups = (await wa.listGroups()).sort((a, b) => a.name.localeCompare(b.name));
+      groupCache = { at: Date.now(), groups };
+      return { groups };
+    } catch (err) {
+      logger.warn({ err }, "could not list groups");
+      return { error: "Could not get the group list from WhatsApp. Try again in a minute." };
+    }
+  };
+
+  const linkedNumber = (): string | undefined => {
+    const phone = wa.ownJids().map((j) => phoneFromPnJid(j)).find((p) => !!p);
+    return phone ? maskPhone(phone) : undefined;
+  };
+
+  const groupCheck = async (force = false): Promise<GroupCheck> => {
+    const jid = settings.groupJid();
+    const base: GroupCheck = { jid, name: settings.groupName(), source: settings.source() };
+    if (!jid) return base;
+    const { groups, error } = await loadGroups(force);
+    if (error) return { ...base, lookupError: error };
+    return { ...base, info: groups?.find((g) => g.jid === jid) };
+  };
+
+  app.get("/status", async (c) => {
+    const now = repo.now();
+    const today = localDate(now, config.TZ);
+    const todays = fajrTime(today, config.LAT, config.LNG, config.FAJR_OFFSET_MINUTES);
+    const tomorrows = fajrTime(nextDate(today), config.LAT, config.LNG, config.FAJR_OFFSET_MINUTES);
+    const next = nextDailyRun(now, todays, tomorrows, repo.getMeta("last_daily_run"), today);
+    const lastRunAt = repo.getMeta("last_daily_run_at");
+    return c.html(
+      statusPage(ctx(), {
+        link: wa.linkStatus(),
+        linkedNumber: linkedNumber(),
+        group: await groupCheck(),
+        outbox: {
+          waiting: repo.countUnsent(MAX_SEND_ATTEMPTS),
+          failed: repo.countFailed(MAX_SEND_ATTEMPTS),
+          sentToday: sentTodayCount(repo, config.TZ),
+          maxPerDay: config.MAX_MESSAGES_PER_DAY,
+        },
+        daily: {
+          todaysFajr: formatLocal(todays.toISOString(), config.TZ),
+          lastRun: lastRunAt ? formatLocal(lastRunAt, config.TZ) : undefined,
+          nextRun: next === "due" ? "due" : formatLocal(next.toISOString(), config.TZ),
+        },
+      }),
+    );
+  });
+
+  app.get("/whatsapp", async (c) => {
+    const link = wa.linkStatus();
+    // The SVG comes from the qrcode library (paths only), built from WhatsApp's QR text.
+    // It is the one thing these pages insert unescaped, and it never contains applicant text.
+    const qrSvg = link.state === "waiting_for_link" && link.qr ? await QRCode.toString(link.qr, { type: "svg", margin: 2 }) : undefined;
+    const done = c.req.query("done");
+    return c.html(whatsappPage(ctx(), { link, linkedNumber: linkedNumber(), qrSvg, notice: done ? DONE_MESSAGES[done] : undefined }));
+  });
+
+  app.get("/whatsapp/pair", (c) => c.html(pairFormPage(ctx())));
+
+  app.post("/whatsapp/pair", async (c) => {
+    const phone = normalizePhone(str((await c.req.parseBody()).phone, 30));
+    if (!phone) return c.html(pairFormPage(ctx(), "That is not a valid phone number. Use digits with the country code, e.g. 97412345678."), 400);
+    if (wa.linkStatus().state !== "waiting_for_link") {
+      return c.html(pairFormPage(ctx(), "The bot is not waiting to be linked right now (it may be linked already, or still connecting). Check the WhatsApp page."), 409);
+    }
+    try {
+      await wa.requestPairingCode(phone);
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, "pairing code request failed");
+      return c.html(pairFormPage(ctx(), "WhatsApp did not give a pairing code. Try again, or use the QR code."), 502);
+    }
+    return c.redirect("/whatsapp/pair/code", 303);
+  });
+
+  app.get("/whatsapp/pair/code", (c) => c.html(pairCodePage(ctx(), wa.linkStatus())));
+
+  const isWhatsAppAction = (v: unknown): v is WhatsAppAction => v === "unlink" || v === "reconnect";
+
+  app.get("/whatsapp/confirm", (c) => {
+    const action = c.req.query("action");
+    if (!isWhatsAppAction(action)) return c.html(errorPage(ctx(), "Unknown action", "That action does not exist.", { href: "/whatsapp", label: "Back" }), 400);
+    return c.html(whatsappConfirmPage(ctx(), action, linkedNumber()));
+  });
+
+  app.post("/whatsapp/action", async (c) => {
+    const action = (await c.req.parseBody()).action;
+    if (!isWhatsAppAction(action)) return c.html(errorPage(ctx(), "Unknown action", "That action does not exist.", { href: "/whatsapp", label: "Back" }), 400);
+    groupCache = undefined;
+    if (action === "unlink") {
+      await wa.unlink();
+      repo.addEvent(null, "mo", "whatsapp_unlinked", "Unlinked WhatsApp from the dashboard and deleted the saved login");
+    } else {
+      await wa.reconnect();
+      repo.addEvent(null, "mo", "whatsapp_reconnect", "Reconnected WhatsApp from the dashboard");
+    }
+    return c.redirect(`/whatsapp?done=${action}`, 303);
+  });
+
+  app.get("/settings", async (c) => {
+    const force = c.req.query("refresh") === "1";
+    const { groups, error } = await loadGroups(force);
+    const done = c.req.query("done");
+    return c.html(
+      settingsPage(ctx(), { current: await groupCheck(), groups, groupsError: error, notice: done ? DONE_MESSAGES[done] : undefined }),
+    );
+  });
+
+  /** Validate a settings change. Returns the chosen group or an error in plain words. */
+  const checkSettings = async (groupJid: string, name: string): Promise<{ next: GroupInfo } | { error: string }> => {
+    if (!name) return { error: "Enter the group name to use in messages." };
+    const { groups, error } = await loadGroups();
+    if (error) return { error };
+    const next = groups?.find((g) => g.jid === groupJid);
+    if (!next) return { error: "Choose one of the groups in the list." };
+    return { next };
+  };
+
+  const settingsError = async (c: Context, error: string) => {
+    const { groups, error: groupsError } = await loadGroups();
+    return c.html(settingsPage(ctx(), { current: await groupCheck(), groups, groupsError, error }), 400);
+  };
+
+  app.get("/settings/confirm", async (c) => {
+    const name = str(c.req.query("name"), 100);
+    const checked = await checkSettings(str(c.req.query("group"), 100), name);
+    if ("error" in checked) return settingsError(c, checked.error);
+    const current = await groupCheck();
+    const openInOldGroup = current.jid ? repo.listOpenApplications().filter((a) => a.groupJid === current.jid).length : 0;
+    return c.html(settingsConfirmPage(ctx(), { current, next: checked.next, name, openInOldGroup }));
+  });
+
+  app.post("/settings", async (c) => {
+    const body = await c.req.parseBody();
+    const name = str(body.name, 100);
+    const checked = await checkSettings(str(body.group, 100), name);
+    if ("error" in checked) return settingsError(c, checked.error);
+    settings.setGroup(checked.next.jid, name);
+    repo.addEvent(null, "mo", "settings_changed", `Guarded group: ${checked.next.name} (${checked.next.jid}), name in messages: ${name}`);
+    logger.info({ group: checked.next.jid }, "guarded group changed from the dashboard");
+    return c.redirect("/settings?done=saved", 303);
   });
 
   return app;

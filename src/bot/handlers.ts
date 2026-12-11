@@ -1,6 +1,7 @@
 // What the bot does when something happens in WhatsApp.
 // All WhatsApp access goes through the WhatsApp interface, so this is tested with the fake.
 import type { Config } from "../config.ts";
+import type { GroupSettings } from "../settings.ts";
 import { capRawReply, describeFields, FIELDS, MAX_REASKS, parseReply, type Field, type ParsedReply } from "../core/parser.ts";
 import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
 import { localYear } from "../core/time.ts";
@@ -20,7 +21,9 @@ import {
 export interface BotDeps {
   repo: Repo;
   wa: WhatsApp;
-  config: Pick<Config, "GROUP_JID" | "GROUP_NAME" | "TZ">;
+  config: Pick<Config, "TZ">;
+  /** Which group is guarded, and its name for messages. Read on every use: it can change. */
+  settings: GroupSettings;
   logger: Logger;
   /** Waits before checking group membership after an admin handled a request in WhatsApp. */
   sleep?: (ms: number) => Promise<void>;
@@ -46,6 +49,10 @@ function matches(app: Application, person: Person): boolean {
   return !!phone && app.phone === phone;
 }
 
+function sameGroup(a: string, b: string): boolean {
+  return normalizeJid(a) === normalizeJid(b);
+}
+
 export class Bot {
   private readonly deps: BotDeps;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -60,20 +67,25 @@ export class Bot {
     this.sleep = deps.sleep ?? realSleep;
   }
 
+  /** Is this the group we guard right now? */
   private isOurGroup(groupJid: string): boolean {
-    return normalizeJid(groupJid) === normalizeJid(this.deps.config.GROUP_JID);
+    const current = this.deps.settings.groupJid();
+    return !!current && sameGroup(groupJid, current);
   }
 
   // ── Join requests ────────────────────────────────────────────────────────
 
   async handleJoinRequest(event: JoinRequestEvent, source = "event"): Promise<void> {
     const { repo, logger } = this.deps;
-    if (!this.isOurGroup(event.groupJid)) return;
+    // New requests only count for the guarded group. Updates (withdrawn, handled by
+    // an admin) apply to whichever group the open application belongs to.
+    if (event.action === "created" && !this.isOurGroup(event.groupJid)) return;
 
     const phone = phoneFromPnJid(event.phoneJid) ?? (await this.deps.wa.phoneForJid(event.requesterJid));
-    const existing = repo.findOpenApplication([event.requesterJid, event.phoneJid], phone);
+    const found = repo.findOpenApplication([event.requesterJid, event.phoneJid], phone);
 
     if (event.action === "created") {
+      const existing = found;
       if (existing) {
         if (!existing.phone && phone) repo.updateApplication(existing.id, { phone });
         logger.info({ applicationId: existing.id }, "join request for someone who already has an open application, ignoring");
@@ -82,14 +94,14 @@ export class Bot {
       const blacklisted = repo.findBlacklisted({ phone });
       if (blacklisted) {
         const app = repo.createApplication({
-          groupJid: this.deps.config.GROUP_JID,
+          groupJid: event.groupJid,
           requesterJid: event.requesterJid,
           phone,
           state: "REJECTED",
           actor: "bot",
           detail: `Blacklisted phone (${blacklisted.reason ?? "no reason given"}). Rejected without a message. Source: ${source}.`,
         });
-        const result = await this.deps.wa.updateJoinRequest(this.deps.config.GROUP_JID, app.requesterJid, "reject").catch((err: unknown) => ({
+        const result = await this.deps.wa.updateJoinRequest(app.groupJid, app.requesterJid, "reject").catch((err: unknown) => ({
           ok: false as const,
           gone: false,
           error: err instanceof Error ? err.message : String(err),
@@ -99,19 +111,20 @@ export class Bot {
         return;
       }
       const app = repo.createApplication({
-        groupJid: this.deps.config.GROUP_JID,
+        groupJid: event.groupJid,
         requesterJid: event.requesterJid,
         phone,
         state: "WAITING_REPLY",
         actor: "bot",
         detail: `New join request. Source: ${source}.`,
       });
-      repo.enqueue({ kind: "intro", toJid: app.requesterJid, body: introMessage(this.deps.config.GROUP_NAME), applicationId: app.id });
+      repo.enqueue({ kind: "intro", toJid: app.requesterJid, body: introMessage(this.deps.settings.groupName()), applicationId: app.id });
       repo.addEvent(app.id, "bot", "intro_queued", "Intro message queued");
       logger.info({ applicationId: app.id, requester: app.requesterJid, hasPhone: !!phone }, "new application");
       return;
     }
 
+    const existing = found && sameGroup(found.groupJid, event.groupJid) ? found : undefined;
     if (!existing || this.inFlight.has(existing.id)) return;
 
     if (event.action === "revoked") {
@@ -137,7 +150,7 @@ export class Bot {
     let list = members;
     if (!list) {
       try {
-        list = await this.deps.wa.listGroupMembers(this.deps.config.GROUP_JID);
+        list = await this.deps.wa.listGroupMembers(app.groupJid);
       } catch (err) {
         this.deps.logger.warn({ err }, "could not list group members");
         return "unchanged";
@@ -256,11 +269,10 @@ export class Bot {
   // ── People added to the group ────────────────────────────────────────────
 
   async handleParticipantsAdded(event: ParticipantsAddedEvent): Promise<void> {
-    if (!this.isOurGroup(event.groupJid)) return;
     for (const p of event.participants) {
       const phone = phoneFromPnJid(p.altJid) ?? phoneFromPnJid(p.jid);
       const app = this.deps.repo.findOpenApplication([p.jid, p.altJid], phone);
-      if (!app || this.inFlight.has(app.id)) continue;
+      if (!app || !sameGroup(app.groupJid, event.groupJid) || this.inFlight.has(app.id)) continue;
       this.safeTransition(app.id, "APPROVED", "whatsapp", "approved_in_whatsapp", "Joined the group (approved by an admin inside WhatsApp)");
     }
   }
@@ -272,8 +284,13 @@ export class Bot {
    * applications whose request is no longer pending (approved or handled in WhatsApp).
    */
   async reconcile(): Promise<ReconcileResult> {
-    const { repo, wa, config, logger } = this.deps;
+    const { repo, wa, logger } = this.deps;
     const result: ReconcileResult = { created: 0, cancelled: 0, approved: 0 };
+    const group = this.deps.settings.groupJid();
+    if (!group) {
+      logger.warn("reconcile skipped: no group chosen yet (dashboard /settings)");
+      return result;
+    }
     if (!wa.isConnected()) {
       logger.warn("reconcile skipped: WhatsApp is not connected");
       return result;
@@ -281,8 +298,8 @@ export class Bot {
     let pending: Person[];
     let members: Person[];
     try {
-      pending = await wa.listJoinRequests(config.GROUP_JID);
-      members = await wa.listGroupMembers(config.GROUP_JID);
+      pending = await wa.listJoinRequests(group);
+      members = await wa.listGroupMembers(group);
     } catch (err) {
       logger.error({ err }, "reconcile skipped: could not read the group from WhatsApp");
       return result;
@@ -291,12 +308,13 @@ export class Bot {
     for (const p of pending) {
       const phone = phoneFromPnJid(p.altJid) ?? phoneFromPnJid(p.jid);
       if (repo.findOpenApplication([p.jid, p.altJid], phone)) continue;
-      await this.handleJoinRequest({ groupJid: config.GROUP_JID, requesterJid: p.jid, phoneJid: p.altJid, action: "created" }, "reconcile");
+      await this.handleJoinRequest({ groupJid: group, requesterJid: p.jid, phoneJid: p.altJid, action: "created" }, "reconcile");
       if (repo.findOpenApplication([p.jid, p.altJid], phone)) result.created++;
     }
 
+    // Only this group's applications: open ones from a previously guarded group are left alone.
     for (const app of repo.listOpenApplications()) {
-      if (pending.some((p) => matches(app, p))) continue;
+      if (!sameGroup(app.groupJid, group) || pending.some((p) => matches(app, p))) continue;
       const outcome = await this.settleHandledInWhatsApp(app.id, members);
       if (outcome === "approved") result.approved++;
       if (outcome === "cancelled") result.cancelled++;
@@ -317,7 +335,7 @@ export class Bot {
     target: State,
     opts: { actor: Actor; action: string; detail?: string | null; note?: string | null },
   ): Promise<DecisionResult> {
-    const { repo, wa, config } = this.deps;
+    const { repo, wa } = this.deps;
     const app = repo.getApplication(applicationId);
     if (!app) return { ok: false, cancelled: false, error: "This application does not exist." };
     if (!TRANSITIONS[app.state].includes(target)) {
@@ -330,7 +348,7 @@ export class Bot {
     try {
       let result;
       try {
-        result = await wa.updateJoinRequest(config.GROUP_JID, app.requesterJid, decision);
+        result = await wa.updateJoinRequest(app.groupJid, app.requesterJid, decision);
       } catch (err) {
         result = { ok: false as const, gone: false, error: err instanceof Error ? err.message : String(err) };
       }

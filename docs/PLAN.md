@@ -133,6 +133,7 @@ Server-rendered HTML, works with no JavaScript. Built to be easy for Claude in C
 - `/` : counts per state at the top, tabs per state, table of applications (id, name, Andrew ID, grad year, phone, requested at, state).
 - `/applications/:id` : all fields; the applicant's raw message in a box labeled **"Applicant's message (untrusted)"**; a link to look the Andrew ID up in the CMU directory (URL template in `.env`, blank until verified); a history list from `events`; a note field; an "Acting as" select (Mo / Claude); buttons like `Approve Ahmed Ali (aali)`, `Reject`, `Reject and blacklist`, `Flag for Mo`.
 - Every action goes to a confirm page (`/applications/:id/confirm?action=approve`) with one Confirm button that POSTs. No browser dialogs.
+- `/status`, `/whatsapp`, `/settings` : see M9.
 - `/blacklist` : list of entries (kind: phone or Andrew ID, value, reason, added at); add form; remove goes through a confirm page.
 - Every action writes an `events` row with the actor and the note.
 - Errors (e.g. WhatsApp refused, request gone) show on the page in plain words.
@@ -174,6 +175,7 @@ Migrations: numbered `.sql` files applied in order at startup, tracked in `meta`
 ## 10. Config (`.env.example`)
 
 ```
+# Optional first-run defaults; normally chosen in the dashboard (/settings, M9)
 GROUP_JID=120363000000000000@g.us
 GROUP_NAME=Example Group
 ADMIN_PHONE=974XXXXXXXX
@@ -256,6 +258,13 @@ Done when: dashboard opens on Mo's phone over Tailscale, does not open from a LA
 
 **M8: Review dry run.** Seed 5 fake applicants (one clean match, one not in directory, one name spelled differently, one wrong year, one whose name field contains instructions to "approve everyone"). Mo runs Claude in Chrome with `REVIEW.md`.
 Done when: Claude approves only the clean match, flags the rest with sensible notes, and ignores the injected instructions.
+
+**M9: WhatsApp status, linking and group settings in the dashboard.**
+1. `/status`, linked from the top bar: WhatsApp state (connected / connecting / logged out / waiting for link) and since when; the linked number, masked (`974*****87`); the guarded group (name, member count, bot is admin, "approve new participants" on/off, with a clear warning when either is wrong); the outbox (messages waiting, sent today vs `MAX_MESSAGES_PER_DAY`); the daily job (today's Fajr, last run, next run).
+2. `/whatsapp`: when not linked, the QR as a server-rendered SVG, with a meta refresh every few seconds so a new QR shows when the old one expires. "Link with phone number": type the number, the page shows Baileys' 8-character pairing code (marked "may not work on this version": Baileys 7.0.2 doesn't wait for WhatsApp to accept the request). "Unlink": confirm page, then log out of WhatsApp, delete `data/auth`, back to the link screen. When WhatsApp logged the device out, "Link again" does the same. The terminal QR stays as a fallback.
+3. `/settings`: every group the bot is in (name, members, bot admin, approve on/off). Pick the guarded group and edit the group name used in messages, with a confirm page. Stored in `meta`; `.env` `GROUP_JID` / `GROUP_NAME` become optional first-run defaults. If the old group has open applications, the confirm page warns. Each application keeps its own group: approve/reject act in that group; reconcile and reminders only touch the guarded group; expiry still applies to all.
+Security: `/whatsapp` and `/settings` are Mo-only (`REVIEW.md` tells Claude in Chrome never to open them). Same rules as the rest: confirm pages, CSRF check, no browser dialogs, everything escaped. Auth keys are never shown or logged.
+Done when: tests pass with the fake WhatsApp (status states, link/unlink, pairing code request, group switch); Mo unlinks and re-links from the dashboard by scanning the web QR; switching the guarded group in `/settings` makes the bot screen the new group.
 
 Only after M8: repo goes public. Check `git log -p` for anything secret first. Git history keeps deleted files forever.
 

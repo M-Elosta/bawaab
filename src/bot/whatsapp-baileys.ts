@@ -18,10 +18,11 @@ import makeWASocket, {
   useMultiFileAuthState,
   type WASocket,
 } from "baileys";
+import { mkdirSync, rmSync } from "node:fs";
 import qrcode from "qrcode-terminal";
 import type { Logger } from "../logger.ts";
 import { decideReconnect } from "./reconnect.ts";
-import type { GroupInfo, Person, RequestActionResult, WhatsApp, WhatsAppEvents } from "./whatsapp.ts";
+import type { GroupInfo, LinkState, LinkStatus, Person, RequestActionResult, WhatsApp, WhatsAppEvents } from "./whatsapp.ts";
 
 export interface BaileysOptions {
   authDir: string;
@@ -40,6 +41,7 @@ export class BaileysWhatsApp implements WhatsApp {
   private connected = false;
   private failedAttempts = 0;
   private stopped = false;
+  private status: LinkStatus = { state: "connecting", since: new Date().toISOString() };
   private readonly baileysLogger: Logger;
   private readonly opts: BaileysOptions;
 
@@ -61,6 +63,59 @@ export class BaileysWhatsApp implements WhatsApp {
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  linkStatus(): LinkStatus {
+    return { ...this.status };
+  }
+
+  private setState(state: LinkState, extra: Partial<LinkStatus> = {}): void {
+    const keep = state === this.status.state ? this.status : { state, since: new Date().toISOString() };
+    // The QR and pairing code only make sense while waiting for a link.
+    this.status = { state, since: keep.since, ...(state === "waiting_for_link" ? { pairingCode: this.status.pairingCode } : {}), ...extra };
+  }
+
+  async requestPairingCode(phoneDigits: string): Promise<string> {
+    if (!this.sock || this.status.state !== "waiting_for_link") {
+      throw new Error("A pairing code can only be requested while the bot is waiting to be linked.");
+    }
+    const code = await this.sock.requestPairingCode(phoneDigits);
+    this.status = { ...this.status, pairingCode: code };
+    return code;
+  }
+
+  async unlink(): Promise<void> {
+    const { logger } = this.opts;
+    this.stopped = true; // ignore the close events that logout and end cause
+    if (this.sock && this.connected) {
+      try {
+        await this.sock.logout("Unlinked from the Bawwab dashboard");
+      } catch (err) {
+        logger.warn({ err: err instanceof Error ? err.message : String(err) }, "logout failed, deleting the login anyway");
+      }
+    }
+    await this.sock?.end(undefined).catch(() => undefined);
+    this.sock = undefined;
+    this.connected = false;
+    // Delete the saved login (data/auth/), then recreate the empty folder, owner-only.
+    rmSync(this.opts.authDir, { recursive: true, force: true });
+    mkdirSync(this.opts.authDir, { recursive: true, mode: 0o700 });
+    logger.info("WhatsApp unlinked and login deleted; waiting for a new link");
+    this.failedAttempts = 0;
+    this.stopped = false;
+    this.setState("connecting");
+    await this.connect();
+  }
+
+  async reconnect(): Promise<void> {
+    this.stopped = true;
+    await this.sock?.end(undefined).catch(() => undefined);
+    this.sock = undefined;
+    this.connected = false;
+    this.failedAttempts = 0;
+    this.stopped = false;
+    this.setState("connecting");
+    await this.connect();
   }
 
   ownJids(): string[] {
@@ -174,10 +229,16 @@ export class BaileysWhatsApp implements WhatsApp {
 
       const update = events["connection.update"];
       if (update) {
-        if (update.qr) this.showQr(update.qr);
+        if (update.qr) {
+          // A QR means the connection works; we're just not linked yet.
+          this.failedAttempts = 0;
+          this.setState("waiting_for_link", { qr: update.qr });
+          this.showQr(update.qr);
+        }
         if (update.connection === "open") {
           this.connected = true;
           this.failedAttempts = 0;
+          this.setState("connected");
           logger.info({ me: this.ownJids() }, "WhatsApp connected");
           await this.safely("onConnected", () => this.opts.events?.onConnected?.());
         }
@@ -240,11 +301,14 @@ export class BaileysWhatsApp implements WhatsApp {
     const decision = decideReconnect(statusCode, this.failedAttempts);
     if (decision.action === "stop") {
       this.stopped = true;
+      this.setState(statusCode === 401 ? "logged_out" : "stopped", { reason: decision.reason });
       this.opts.logger.error({ statusCode }, decision.reason);
       this.opts.onStopped?.(decision.reason);
       return;
     }
     this.failedAttempts++;
+    // Stay on "waiting for link" across QR refreshes, so the page doesn't flicker.
+    if (this.status.state !== "waiting_for_link") this.setState("connecting");
     this.opts.logger.warn({ statusCode, retryInMs: decision.delayMs }, "WhatsApp connection closed, reconnecting");
     setTimeout(() => {
       if (this.stopped) return;

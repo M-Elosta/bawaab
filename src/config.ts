@@ -20,10 +20,9 @@ const isTimeZone = (tz: string): boolean => {
 
 const schema = z
   .object({
-    GROUP_JID: z
-      .string({ error: "is required" })
-      .regex(/^\d+(-\d+)?@g\.us$/, { error: "must look like 120363000000000000@g.us" }),
-    GROUP_NAME: z.string({ error: "is required" }).max(100, { error: "must be at most 100 characters" }),
+    // Optional first-run defaults. The group is normally chosen in the dashboard (/settings).
+    GROUP_JID: z.string().regex(/^\d+(-\d+)?@g\.us$/, { error: "must look like 120363000000000000@g.us" }).optional(),
+    GROUP_NAME: z.string().max(100, { error: "must be at most 100 characters" }).optional(),
     ADMIN_PHONE: z
       .string({ error: "is required" })
       .regex(/^\d{8,15}$/, { error: "must be digits only, with country code, e.g. 97412345678" }),
@@ -90,7 +89,7 @@ export function maskPhone(phone: string): string {
 export function formatConfigSummary(c: Config): string {
   return [
     "Bawwab config:",
-    `  group:        ${c.GROUP_NAME} (${c.GROUP_JID})`,
+    `  group (.env): ${c.GROUP_JID ? `${c.GROUP_NAME ?? "(no name)"} (${c.GROUP_JID})` : "not set"}. The dashboard's /settings page overrides this.`,
     `  admin phone:  ${maskPhone(c.ADMIN_PHONE)}`,
     `  dashboard:    ${c.DASHBOARD_URL} (served on ${c.HOST}:${c.PORT})`,
     `  directory:    ${c.DIRECTORY_LOOKUP_URL ?? "(not set)"}`,

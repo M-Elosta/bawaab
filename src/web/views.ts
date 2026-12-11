@@ -33,6 +33,9 @@ nav.tabs a[aria-current="page"] { background: #0d3b2e; color: #fff; }
 .untrusted pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-family: inherit; }
 .notice { padding: .6rem; border-left: 4px solid #0d3b2e; background: #e8f3ef; }
 .error { padding: .6rem; border-left: 4px solid #b00020; background: #fdecee; }
+.warning { padding: .6rem; border-left: 4px solid #b26a00; background: #fff4e0; }
+.qr svg { width: 280px; height: 280px; background: #fff; }
+.code { font-size: 2rem; font-family: ui-monospace, monospace; letter-spacing: .15em; }
 form.actions button, form button { font-size: 1rem; padding: .4rem .8rem; margin: .2rem .4rem .2rem 0; cursor: pointer; }
 label { display: block; font-weight: bold; margin-top: .6rem; }
 textarea { width: 100%; max-width: 40rem; min-height: 4rem; }
@@ -41,12 +44,13 @@ dl.fields dt { font-weight: bold; }
 dl.fields dd { margin: 0; }
 `;
 
-export function layout(title: string, ctx: PageContext, body: Html): Html {
+export function layout(title: string, ctx: PageContext, body: Html, opts: { refreshSeconds?: number } = {}): Html {
   return html`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshSeconds}">` : ""}
 <title>${title} · Bawwab</title>
 <style>${CSS}</style>
 </head>
@@ -55,7 +59,8 @@ export function layout(title: string, ctx: PageContext, body: Html): Html {
   <strong>Bawwab</strong>
   <a href="/">Applications</a>
   <a href="/blacklist">Blacklist</a>
-  <span class="status">WhatsApp: ${ctx.whatsappConnected ? "connected" : "NOT connected"}</span>
+  <a href="/status">Status</a>
+  <a class="status" href="/status">WhatsApp: ${ctx.whatsappConnected ? "connected" : "NOT connected"}</a>
 </header>
 <main>
 ${body}
@@ -65,7 +70,7 @@ ${body}
 </html>`;
 }
 
-function message(notice?: string, error?: string): Html {
+export function message(notice?: string, error?: string): Html {
   return html`${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}${
     error ? html`<p class="error" role="alert">${error}</p>` : ""
   }`;

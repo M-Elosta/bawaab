@@ -17,6 +17,11 @@ export function pickDelayMs(minSec: number, maxSec: number, random: () => number
   return Math.round((minSec + (maxSec - minSec) * random()) * 1000);
 }
 
+/** Messages sent today, counted from local midnight in the display time zone. */
+export function sentTodayCount(repo: Repo, tz: string): number {
+  return repo.countSentSince(startOfLocalDay(localDate(repo.now(), tz), tz).toISOString());
+}
+
 // Messages that only make sense while the applicant still owes us a reply.
 const NEEDS_WAITING_REPLY = new Set(["intro", "reminder", "reask"]);
 
@@ -48,8 +53,7 @@ export class OutboxWorker {
 
   /** Sent today, counted from local midnight. */
   sentToday(): number {
-    const { repo, config } = this.deps;
-    return repo.countSentSince(startOfLocalDay(localDate(repo.now(), config.TZ), config.TZ).toISOString());
+    return sentTodayCount(this.deps.repo, this.deps.config.TZ);
   }
 
   /** Do one step: wait the random delay, then send the oldest queued message (if allowed). */

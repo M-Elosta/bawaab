@@ -41,6 +41,26 @@ export interface GroupInfo {
   approvalRequired: boolean;
 }
 
+/**
+ * Where the WhatsApp link stands.
+ * connecting: opening the connection. waiting_for_link: not linked yet, a QR code is ready.
+ * connected: linked and online. logged_out: WhatsApp removed this device, link again.
+ * stopped: gave up for another reason (replaced by another program, banned).
+ */
+export type LinkState = "connecting" | "waiting_for_link" | "connected" | "logged_out" | "stopped";
+
+export interface LinkStatus {
+  state: LinkState;
+  /** When it entered this state (ISO). */
+  since: string;
+  /** The current QR code text, only while waiting_for_link. */
+  qr?: string | undefined;
+  /** The 8-character pairing code, if one was requested for this connection. */
+  pairingCode?: string | undefined;
+  /** Why it is logged_out or stopped. */
+  reason?: string | undefined;
+}
+
 export type RequestActionResult =
   | { ok: true }
   | { ok: false; gone: boolean; error: string };
@@ -65,6 +85,18 @@ export interface WhatsApp {
   listGroups(): Promise<GroupInfo[]>;
   /** The bot's own JIDs (phone and LID), to ignore its own messages. */
   ownJids(): string[];
+  linkStatus(): LinkStatus;
+  /** Ask WhatsApp for a pairing code to link by typing it on the phone. Only while waiting_for_link. */
+  requestPairingCode(phoneDigits: string): Promise<string>;
+  /** Log out (if linked), delete the saved login, and start again with a fresh QR code. */
+  unlink(): Promise<void>;
+  /** Connect again with the saved login (after being replaced by another program). */
+  reconnect(): Promise<void>;
+}
+
+/** "ABCD1234" -> "ABCD-1234", the way WhatsApp shows it. */
+export function formatPairingCode(code: string): string {
+  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
 
 /** "97412345678@s.whatsapp.net" -> "97412345678@s.whatsapp.net". Lowercases and strips the ":device" part. */

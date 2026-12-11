@@ -56,10 +56,15 @@ describe("parseConfig", () => {
 
   it("lists every missing required value in one error", () => {
     const msg = errorOf({});
-    expect(msg).toContain("GROUP_JID: is required");
-    expect(msg).toContain("GROUP_NAME: is required");
     expect(msg).toContain("ADMIN_PHONE: is required");
     expect(msg).toContain("DASHBOARD_URL:");
+  });
+
+  it("treats GROUP_JID and GROUP_NAME as optional first-run defaults", () => {
+    const { GROUP_JID: _j, GROUP_NAME: _n, ...rest } = valid;
+    const c = parseConfig(rest);
+    expect(c.GROUP_JID).toBeUndefined();
+    expect(formatConfigSummary(c)).toContain("not set");
   });
 
   it("rejects a group JID that is not a group", () => {

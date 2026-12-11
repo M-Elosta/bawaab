@@ -11,7 +11,7 @@ async function withApplication(reply = "Name: Ahmed Ali\nAndrew ID: aali\nGradua
   t.wa.pending.push({ jid: LID, altJid: PN });
   await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
   await t.bot.handleText({ fromJid: LID, text: reply });
-  const app = createApp({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+  const app = createApp({ repo: t.repo, bot: t.bot, wa: t.wa, settings: t.settings, config: t.config, logger: t.logger });
   const id = t.repo.listApplications()[0]!.id;
   const post = (path: string, form: Record<string, string>, headers: Record<string, string> = SAME) =>
     app.request(path, { method: "POST", headers, body: new URLSearchParams(form).toString() });

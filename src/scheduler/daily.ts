@@ -2,8 +2,9 @@
 import type { Bot, ReconcileResult } from "../bot/handlers.ts";
 import { reminderMessage, summaryMessage } from "../bot/messages.ts";
 import { MAX_SEND_ATTEMPTS } from "../bot/outbox.ts";
-import { phoneToJid, type WhatsApp } from "../bot/whatsapp.ts";
+import { normalizeJid, phoneToJid, type WhatsApp } from "../bot/whatsapp.ts";
 import type { Config } from "../config.ts";
+import type { GroupSettings } from "../settings.ts";
 import { isExpired, isReminderDue } from "../core/deadlines.ts";
 import { addDays, addHours, formatLocal, localDate } from "../core/time.ts";
 import type { Repo } from "../db/queries.ts";
@@ -11,6 +12,7 @@ import type { Logger } from "../logger.ts";
 import { fajrTime, shouldRunDaily } from "./fajr.ts";
 
 export interface DailyDeps {
+  settings: GroupSettings;
   repo: Repo;
   bot: Bot;
   wa: WhatsApp;
@@ -49,11 +51,13 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
     if (result.ok) blacklisted++;
   }
 
-  // 3. Reminders.
+  // 3. Reminders (only for the guarded group: the message names it).
   let reminders = 0;
+  const group = deps.settings.groupJid();
   for (const app of repo.listApplications("WAITING_REPLY")) {
+    if (!group || normalizeJid(app.groupJid) !== normalizeJid(group)) continue;
     if (!isReminderDue(app, now, config.REMINDER_AFTER_HOURS) || repo.hasUnsent(app.id, "reminder")) continue;
-    repo.enqueue({ kind: "reminder", toJid: app.requesterJid, body: reminderMessage(config.GROUP_NAME), applicationId: app.id });
+    repo.enqueue({ kind: "reminder", toJid: app.requesterJid, body: reminderMessage(deps.settings.groupName()), applicationId: app.id });
     repo.addEvent(app.id, "bot", "reminder_queued", "Reminder queued");
     reminders++;
   }
