@@ -1,30 +1,19 @@
 // Every message the bot sends. Edit the wording here.
 // Rules: no exclamation marks. {GROUP_NAME} comes from .env.
 
-export function introMessage(groupName: string): string {
+export function introMessage(groupName: string, form: string): string {
   return `Assalamu alaikum,
 Thank you for your interest in joining ${groupName}.
 
 To confirm you're a CMU student, please copy this message, fill it in, and send it back:
 
-Name:
-Andrew ID (the part before @andrew.cmu.edu):
-Graduation year:
+${form}
 
 If we don't hear back within 3 days, your request will be closed.`;
 }
 
 export function reminderMessage(groupName: string): string {
   return `Assalamu alaikum, a quick reminder to send your details so we can review your request to join ${groupName}. Copy the message above, fill it in, and send it back. Requests close after 3 days.`;
-}
-
-/** fields: e.g. "your Andrew ID and graduation year" (see describeFields in core/parser.ts). */
-export function reaskMessage(fields: string): string {
-  return `Sorry, I couldn't read ${fields}. Please copy this, fill in all three lines, and send it back:
-
-Name:
-Andrew ID (the part before @andrew.cmu.edu):
-Graduation year:`;
 }
 
 export const RECEIVED_MESSAGE = "Thank you, we received your details. We'll review your request soon.";

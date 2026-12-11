@@ -14,7 +14,7 @@ async function withApplication(
   const t = setup({ env });
   t.wa.pending.push({ jid: LID, altJid: PN });
   await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
-  await t.bot.handleText({ fromJid: LID, text: reply });
+  await t.reply(reply);
   const app = t.web(role);
   const id = t.repo.listApplications()[0]!.id;
   const post = (path: string, form: Record<string, string>, headers: Record<string, string> = SAME) =>

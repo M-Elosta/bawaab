@@ -126,17 +126,22 @@ describe("reminder and expiry timing", () => {
 
   it("expires at exactly 72h, not before", async () => {
     const { t, app } = await withWaitingApplication(INTRO);
-    t.setNow(new Date(new Date(INTRO).getTime() + 72 * HOUR - 60_000).toISOString());
+    const sent = new Date(app().introSentAt!).getTime(); // the intro went out after its random delay
+    t.setNow(new Date(sent + 72 * HOUR - 60_000).toISOString());
     await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("WAITING_REPLY");
-    t.setNow(new Date(new Date(INTRO).getTime() + 72 * HOUR).toISOString());
+    t.setNow(new Date(sent + 72 * HOUR).toISOString());
     await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("EXPIRED");
   });
 
-  it("never expires someone who replied (NEEDS_REVIEW) or was flagged", async () => {
+  it("never expires someone who replied (NEEDS_REVIEW), or who wrote and is in their quiet period", async () => {
     const { t, app } = await withWaitingApplication(INTRO);
-    await t.bot.handleText({ fromJid: LID, text: "Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027" });
+    await t.bot.handleText({ fromJid: LID, text: "one moment" });
+    t.setNow("2026-12-20T02:00:00.000Z");
+    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+    expect(app().state).toBe("WAITING_REPLY");
+    await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027");
     t.setNow("2026-12-30T02:00:00.000Z");
     await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("NEEDS_REVIEW");

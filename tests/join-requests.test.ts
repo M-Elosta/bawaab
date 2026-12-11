@@ -10,19 +10,22 @@ describe("join requests", () => {
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
     const [app] = t.repo.listApplications();
     expect(app).toMatchObject({ state: "WAITING_REPLY", requesterJid: LID, phone: "97411111111", introSentAt: null });
-    expect(t.repo.nextUnsent(5)).toMatchObject({ kind: "intro", toJid: LID });
-    expect(t.repo.nextUnsent(5)?.body).toContain("Test Group");
-    expect(t.repo.nextUnsent(5)?.body).toContain("Andrew ID (the part before @andrew.cmu.edu):");
+    expect(t.queued()[0]).toMatchObject({ kind: "intro", toJid: LID });
+    expect(t.queued()[0]?.body).toContain("Test Group");
+    expect(t.queued()[0]?.body).toContain("Name:\nAndrew ID (the part before @andrew.cmu.edu):\nGraduation year:");
   });
 
   it("sends the intro after the random delay and records intro_sent_at", async () => {
     const t = setup({ env: { SEND_DELAY_MIN_SEC: "20", SEND_DELAY_MAX_SEC: "90" } });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
+    // random() = 0.5 -> halfway between 20 s and 90 s = 55 s.
+    expect(t.queued()[0]?.notBefore).toBe("2026-12-10T09:00:55.000Z");
+    expect(await t.outbox.step()).toBe("idle"); // not yet
+    t.advance(55_000);
     expect(await t.outbox.step()).toBe("sent");
-    expect(t.sleeps).toEqual([55_000]); // random() = 0.5 -> halfway between 20s and 90s
     expect(t.wa.sent).toHaveLength(1);
     expect(t.wa.sent[0]?.to).toBe(LID);
-    expect(t.repo.listApplications()[0]?.introSentAt).toBe("2026-12-10T09:00:00.000Z");
+    expect(t.repo.listApplications()[0]?.introSentAt).toBe("2026-12-10T09:00:55.000Z");
   });
 
   it("resolves the phone number from the LID when WhatsApp knows it", async () => {
@@ -59,7 +62,7 @@ describe("join requests", () => {
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
     expect(t.repo.listApplications()[0]).toMatchObject({ state: "REJECTED", decidedBy: "bot" });
     expect(t.wa.updates).toEqual([{ groupJid: GROUP, requesterJid: LID, action: "reject" }]);
-    expect(t.repo.nextUnsent(5)).toBeUndefined();
+    expect(t.queued()).toHaveLength(0);
     await t.flush();
     expect(t.wa.sent).toHaveLength(0);
   });
@@ -75,6 +78,7 @@ describe("join requests", () => {
     const t = setup();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "revoked" });
+    t.advance(60_000); // past the intro's random delay
     expect(await t.outbox.step()).toBe("skipped");
     expect(t.wa.sent).toHaveLength(0);
   });
@@ -117,7 +121,7 @@ describe("reconcile", () => {
     const result = await t.bot.reconcile();
     expect(result).toEqual({ created: 1, cancelled: 0, approved: 0 });
     expect(t.repo.listApplications()[0]).toMatchObject({ state: "WAITING_REPLY", phone: "97411111111" });
-    expect(t.repo.nextUnsent(5)?.kind).toBe("intro");
+    expect(t.queued()[0]?.kind).toBe("intro");
   });
 
   it("closes open applications whose request is gone", async () => {

@@ -2,6 +2,7 @@
 import Database from "better-sqlite3";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { redactNumbers } from "../core/form.ts";
 
 export type DB = Database.Database;
 
@@ -14,6 +15,13 @@ export function openDb(path: string): DB {
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000"); // wait instead of failing if another process (daily-now) writes
   migrate(db);
+  // Data stored before "never store long digit runs" was a rule: clean it now (cheap, runs every start).
+  const rows = db.prepare("SELECT id, text FROM messages WHERE direction = 'in' AND text GLOB '*[0-9][0-9][0-9][0-9][0-9][0-9]*'").all() as { id: number; text: string }[];
+  const update = db.prepare("UPDATE messages SET text = ? WHERE id = ?");
+  for (const r of rows) {
+    const clean = redactNumbers(r.text);
+    if (clean !== r.text) update.run(clean, r.id);
+  }
   return db;
 }
 

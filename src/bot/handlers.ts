@@ -1,13 +1,14 @@
 // What the bot does when something happens in WhatsApp.
 // All WhatsApp access goes through the WhatsApp interface, so this is tested with the fake.
 import type { Config } from "../config.ts";
-import type { GroupSettings } from "../settings.ts";
-import { capRawReply, describeFields, FIELDS, MAX_REASKS, parseReply, type Field, type ParsedReply } from "../core/parser.ts";
+import type { BotSettings } from "../settings.ts";
+import { primaryValues, readConversation, readForm, renderForm, storableMessage, type Answer } from "../core/form.ts";
+import { pick } from "../core/timing.ts";
 import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
 import { localYear } from "../core/time.ts";
-import { TransitionError, type Application, type ApplicationUpdate, type Repo } from "../db/queries.ts";
+import { TransitionError, type AnswerSource, type Application, type ApplicationUpdate, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
-import { introMessage, reaskMessage, RECEIVED_MESSAGE } from "./messages.ts";
+import { introMessage, RECEIVED_MESSAGE } from "./messages.ts";
 import {
   normalizeJid,
   phoneFromPnJid,
@@ -22,8 +23,10 @@ export interface BotDeps {
   repo: Repo;
   wa: WhatsApp;
   config: Pick<Config, "TZ">;
-  /** Which group is guarded, and its name for messages. Read on every use: it can change. */
-  settings: GroupSettings;
+  /** Group, timing and form settings. Read on every use: they can change. */
+  settings: BotSettings;
+  /** Random numbers for the delays (tests pass a fixed one). */
+  random?: () => number;
   logger: Logger;
   /** Waits before checking group membership after an admin handled a request in WhatsApp. */
   sleep?: (ms: number) => Promise<void>;
@@ -62,9 +65,12 @@ export class Bot {
    */
   private readonly inFlight = new Set<number>();
 
+  private readonly random: () => number;
+
   constructor(deps: BotDeps) {
     this.deps = deps;
     this.sleep = deps.sleep ?? realSleep;
+    this.random = deps.random ?? Math.random;
   }
 
   /** Is this the group we guard right now? */
@@ -118,7 +124,15 @@ export class Bot {
         actor: "bot",
         detail: `New join request. Source: ${source}.`,
       });
-      repo.enqueue({ kind: "intro", toJid: app.requesterJid, body: introMessage(this.deps.settings.groupName()), applicationId: app.id });
+      const { settings } = this.deps;
+      const delaySec = pick(settings.timing().introDelaySec, this.random);
+      repo.enqueue({
+        kind: "intro",
+        toJid: app.requesterJid,
+        body: introMessage(settings.groupName(), renderForm(settings.formFields())),
+        applicationId: app.id,
+        notBefore: new Date(repo.now().getTime() + delaySec * 1000).toISOString(),
+      });
       repo.addEvent(app.id, "bot", "intro_queued", "Intro message queued");
       logger.info({ applicationId: app.id, requester: app.requesterJid, hasPhone: !!phone }, "new application");
       return;
@@ -166,88 +180,92 @@ export class Bot {
       : "unchanged";
   }
 
-  // ── Private messages (replies) ───────────────────────────────────────────
+  // ── Private messages ─────────────────────────────────────────────────────
 
   /**
-   * A private text message from someone with an open application.
-   * - WAITING_REPLY: parse it; re-ask for missing fields (max 2), then NEEDS_REVIEW.
-   * - NEEDS_REVIEW with missing fields: a later reply may still fill them in.
-   * - A message with none of the labels (chit-chat like "give me a minute") is not
-   *   an attempt: it is ignored and does not use up a re-ask.
-   * Everything else is ignored.
+   * A private text message. If the sender has an open application, the text is
+   * saved to its conversation (and nothing else is ever saved).
+   * - WAITING_REPLY: the quiet period restarts. When it ends (see processQuiet),
+   *   the fields are read from the conversation and the applicant moves to review.
+   * - NEEDS_REVIEW / NEEDS_HUMAN: saved; empty fields are filled if the message has them.
    */
   async handleText(msg: IncomingText): Promise<void> {
-    const { repo, wa, config } = this.deps;
+    const { repo, wa, config, settings } = this.deps;
     const own = wa.ownJids().map(normalizeJid);
     if (own.includes(normalizeJid(msg.fromJid))) return;
 
     const phone = phoneFromPnJid(msg.altJid) ?? phoneFromPnJid(msg.fromJid);
     const app = repo.findOpenApplication([msg.fromJid, msg.altJid], phone);
-    if (!app || this.inFlight.has(app.id)) return;
+    if (!app) return;
     if (!app.phone && phone) repo.updateApplication(app.id, { phone });
 
-    const needsMore = app.state === "NEEDS_REVIEW" && (app.name === null || app.andrewId === null || app.gradYear === null);
-    if (app.state !== "WAITING_REPLY" && !needsMore) return;
+    repo.addMessage(app.id, "in", storableMessage(msg.text));
 
-    const parsed = parseReply(msg.text, localYear(repo.now(), config.TZ));
-    if (parsed.labeled.length === 0) {
-      repo.addEvent(app.id, "bot", "chat_ignored", "Message without any of the three labels: not counted as a reply");
+    if (app.state === "WAITING_REPLY") {
+      const quietMin = pick(settings.timing().quietMin, this.random);
+      repo.updateApplication(app.id, {
+        quietUntil: new Date(repo.now().getTime() + quietMin * 60_000).toISOString(),
+        ...(app.repliedAt ? {} : { repliedAt: repo.now().toISOString() }),
+      });
       return;
     }
 
-    if (app.state === "NEEDS_REVIEW") {
-      await this.fillMissing(app, parsed, phone);
-      return;
+    // Already in review: fill only fields that are still empty.
+    const reading = readForm(storableMessage(msg.text), settings.formFields(), localYear(repo.now(), config.TZ));
+    const filled = Object.keys(reading.answers).filter((id) => app.answers[id] === undefined);
+    if (filled.length === 0) return;
+    const answers = { ...app.answers };
+    const sources = { ...app.answerSources };
+    for (const id of filled) {
+      answers[id] = reading.answers[id] as Answer;
+      sources[id] = { from: "message", at: repo.now().toISOString() };
     }
-
-    // Keep valid fields from earlier replies, so people can fix just what was wrong.
-    const name = parsed.name ?? app.name;
-    const andrewId = parsed.andrewId ?? app.andrewId;
-    const gradYear = parsed.gradYear ?? app.gradYear;
-    const have: Record<Field, unknown> = { name, andrewId, gradYear };
-    const missing = FIELDS.filter((f) => have[f] === null || have[f] === undefined);
-    const fields = { name, andrewId, gradYear, rawReply: capRawReply(parsed.redacted), repliedAt: repo.now().toISOString() };
-
-    if (await this.rejectIfBlacklisted(app, phone, andrewId, fields)) return;
-
-    if (missing.length > 0 && app.reaskCount < MAX_REASKS) {
-      repo.updateApplication(app.id, { ...fields, reaskCount: app.reaskCount + 1 });
-      repo.enqueue({ kind: "reask", toJid: msg.fromJid, body: reaskMessage(describeFields(missing)), applicationId: app.id });
-      repo.addEvent(app.id, "bot", "reask", `Could not read: ${missing.join(", ")}. Re-ask ${app.reaskCount + 1} of ${MAX_REASKS} queued.`);
-      return;
-    }
-
-    const detail =
-      missing.length === 0
-        ? "Valid reply received"
-        : `Reply still incomplete after ${MAX_REASKS} re-asks (missing: ${missing.join(", ")}). Moved to review so a human can look.`;
-    repo.transition(app.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", detail, fields });
-    repo.enqueue({ kind: "received", toJid: msg.fromJid, body: RECEIVED_MESSAGE, applicationId: app.id });
-    this.deps.logger.info({ applicationId: app.id, complete: missing.length === 0 }, "reply received");
-  }
-
-  /** NEEDS_REVIEW but incomplete: fill in only the fields still missing. No message is sent. */
-  private async fillMissing(app: Application, parsed: ParsedReply, phone: string | undefined): Promise<void> {
-    const { repo } = this.deps;
-    const filled = FIELDS.filter((f) => app[f] === null && parsed[f] !== undefined);
-    if (filled.length === 0) {
-      repo.addEvent(app.id, "bot", "reply_ignored", "Another reply, but it did not add any missing field");
-      return;
-    }
-    const fields = {
-      name: app.name ?? parsed.name ?? null,
-      andrewId: app.andrewId ?? parsed.andrewId ?? null,
-      gradYear: app.gradYear ?? parsed.gradYear ?? null,
-      rawReply: capRawReply(parsed.redacted),
-      repliedAt: repo.now().toISOString(),
-    };
-    if (await this.rejectIfBlacklisted(app, phone, fields.andrewId, fields)) return;
+    const fields = this.answerFields(answers, sources);
+    if (await this.rejectIfBlacklisted(app, phone, fields.andrewId ?? null, fields)) return;
     repo.updateApplication(app.id, fields);
-    const still = FIELDS.filter((f) => fields[f] === null);
-    repo.addEvent(app.id, "bot", "reply_completed", `Filled in: ${filled.join(", ")}${still.length ? `. Still missing: ${still.join(", ")}` : ""}`);
+    repo.addEvent(app.id, "bot", "fields_filled", `${filled.length} empty field(s) filled from a later message`);
   }
 
-  /** Blacklisted phone or Andrew ID: save what they sent, reject in WhatsApp, no message. */
+  /**
+   * Applicants whose quiet period ended: read their fields from the whole
+   * conversation, move them to Needs review, and send "received".
+   * Called every few seconds by a timer.
+   */
+  async processQuiet(): Promise<number> {
+    const { repo, config, settings } = this.deps;
+    let moved = 0;
+    for (const app of repo.listQuietDone()) {
+      if (this.inFlight.has(app.id)) continue;
+      const texts = repo.listMessages(app.id).filter((m) => m.direction === "in").map((m) => m.text);
+      const fieldsList = settings.formFields();
+      const read = readConversation(texts, fieldsList, localYear(repo.now(), config.TZ));
+      const answers = { ...app.answers, ...read };
+      const sources: Record<string, AnswerSource> = { ...app.answerSources };
+      for (const id of Object.keys(read)) sources[id] = { from: "message", at: repo.now().toISOString() };
+      const fields = this.answerFields(answers, sources);
+      const update = { ...fields, quietUntil: null };
+      if (await this.rejectIfBlacklisted(app, app.phone ?? undefined, fields.andrewId ?? null, update)) continue;
+      const found = Object.keys(read).length;
+      repo.transition(app.id, "NEEDS_REVIEW", {
+        actor: "bot",
+        action: "replied",
+        detail: `Reply received: ${found} of ${fieldsList.length} field(s) read from the messages`,
+        fields: update,
+      });
+      repo.enqueue({ kind: "received", toJid: app.requesterJid, body: RECEIVED_MESSAGE, applicationId: app.id });
+      this.deps.logger.info({ applicationId: app.id, fieldsRead: found }, "reply received, moved to review");
+      moved++;
+    }
+    return moved;
+  }
+
+  /** Answers plus the name / Andrew ID / year columns derived from them. */
+  private answerFields(answers: Record<string, Answer>, sources: Record<string, AnswerSource>): ApplicationUpdate {
+    const p = primaryValues(answers, this.deps.settings.formFields());
+    return { answers, answerSources: sources, name: p.name, andrewId: p.andrewId, gradYear: p.gradYear };
+  }
+
+  /** Blacklisted phone or Andrew ID: save what we read, reject in WhatsApp, no message. */
   private async rejectIfBlacklisted(
     app: Application,
     phone: string | undefined,
@@ -260,7 +278,7 @@ export class Bot {
     const result = await this.decide(app.id, "reject", "REJECTED", {
       actor: "bot",
       action: "blacklisted",
-      detail: `Blacklisted ${blacklisted.kind === "phone" ? "phone" : "Andrew ID"} (${blacklisted.reason ?? "no reason given"}). Rejected without a message.`,
+      detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
     });
     if (!result.ok) this.deps.logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
     return true;

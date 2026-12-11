@@ -8,7 +8,8 @@ import type { LinkState } from "../bot/whatsapp.ts";
 import type { BlacklistEntry } from "../core/blacklist.ts";
 import { ACTOR_LABELS, STATE_LABELS, STATES, type DashboardAction, type Role, type State } from "../core/states.ts";
 import { formatLocal } from "../core/time.ts";
-import { WIPED, type AppEvent, type Application } from "../db/queries.ts";
+import type { FormField } from "../core/form.ts";
+import { WIPED, type AppEvent, type Application, type FieldEdit, type StoredMessage } from "../db/queries.ts";
 
 type Html = ReturnType<typeof html>;
 
@@ -61,6 +62,13 @@ textarea { width: 100%; max-width: 40rem; min-height: 4rem; }
 dl.fields { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; }
 dl.fields dt { font-weight: bold; }
 dl.fields dd { margin: 0; overflow-wrap: anywhere; }
+ol.thread { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .4rem; }
+ol.thread li { max-width: 85%; padding: .4rem .6rem; border-radius: .5rem; border: 1px solid #ddd; }
+ol.thread li.in { align-self: flex-start; background: #fff; }
+ol.thread li.out { align-self: flex-end; background: #e8f3ef; }
+ol.thread .meta { font-size: .8rem; color: #555; }
+ol.thread pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .2rem 0 0; font-family: inherit; }
+.source { font-size: .85rem; color: #555; }
 @media (max-width: 40rem) {
   main { padding: .6rem; }
   dl.fields { grid-template-columns: 1fr; }
@@ -224,6 +232,9 @@ export function applicationPage(
   data: {
     app: Application;
     events: AppEvent[];
+    messages: StoredMessage[];
+    fields: FormField[];
+    edits: FieldEdit[];
     actions: DashboardAction[];
     directoryUrl?: string | undefined;
     notice?: string | undefined;
@@ -263,14 +274,44 @@ ${message(data.notice, data.error)}
 
 <section class="untrusted" aria-labelledby="untrusted-heading">
   <h2 id="untrusted-heading">Typed by the applicant (untrusted)</h2>
-  <h3>Their message</h3>
-  <pre dir="auto">${app.rawReply ?? "(no message yet)"}</pre>
-  <h3>Fields read from their message</h3>
-  <dl class="fields">
-    <dt>Name</dt><dd dir="auto">${app.name ?? "(not found)"}</dd>
-    <dt>Andrew ID</dt><dd dir="auto">${app.andrewId ?? "(not found)"}</dd>
-    <dt>Graduation year</dt><dd>${app.gradYear ?? "(not found)"}</dd>
-  </dl>
+  <h3>Conversation</h3>
+  ${
+    data.messages.length === 0
+      ? html`<p>(no messages yet)</p>`
+      : html`<ol class="thread">${data.messages.map(
+          (m) => html`<li class="${m.direction}">
+    <span class="meta">${m.direction === "in" ? "Applicant" : "Bot"}, ${formatLocal(m.at, ctx.tz)}</span>
+    <pre dir="auto">${m.text}</pre>
+  </li>`,
+        )}</ol>`
+  }
+  <h3>Fields read from their messages</h3>
+  <form method="post" action="/applications/${app.id}/fields">
+    ${data.fields.map((f) => {
+      const value = app.answers[f.id];
+      const source = app.answerSources[f.id];
+      const where =
+        value === undefined
+          ? "not found in their messages"
+          : source?.from === "edit"
+            ? `edited by ${ACTOR_LABELS[source.actor]}, ${formatLocal(source.at, ctx.tz)}`
+            : "read from their messages";
+      return html`<label for="f-${f.id}">${f.label}</label>
+    <input id="f-${f.id}" name="f_${f.id}" value="${value ?? ""}" maxlength="200" dir="auto">
+    <span class="source">${where}</span>`;
+    })}
+    <p><button type="submit">Save fields</button></p>
+    <p><small>Fix a field if their messages say something the bot didn't read. Their messages themselves can't be changed.</small></p>
+  </form>
+  ${
+    data.edits.length
+      ? html`<h3>Field edits</h3>
+  <ul>${data.edits.map(
+    (e) =>
+      html`<li>${formatLocal(e.at, ctx.tz)}, ${ACTOR_LABELS[e.actor]}: ${e.fieldLabel} changed from "<span dir="auto">${e.oldValue ?? ""}</span>" to "<span dir="auto">${e.newValue ?? ""}</span>"</li>`,
+  )}</ul>`
+      : ""
+  }
 </section>
 
 ${

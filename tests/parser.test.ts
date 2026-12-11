@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   capRawReply,
-  describeFields,
   MAX_RAW_REPLY,
   normalizeAndrewId,
   parseReply,
@@ -81,9 +80,9 @@ describe("parseReply", () => {
     expect(parseReply("Name: First\nName: Second", YEAR).name).toBe("First");
   });
 
-  it("caps names at 80 characters", () => {
-    expect(parseReply(`Name: ${"a".repeat(81)}`, YEAR).problems).toContain("name");
-    expect(parseReply(`Name: ${"a".repeat(80)}`, YEAR).name).toHaveLength(80);
+  it("caps text answers at 200 characters", () => {
+    expect(parseReply(`Name: ${"a".repeat(201)}`, YEAR).problems).toContain("name");
+    expect(parseReply(`Name: ${"a".repeat(200)}`, YEAR).name).toHaveLength(200);
   });
 
   it("handles a 2000-character reply", () => {
@@ -149,9 +148,4 @@ describe("helpers", () => {
     expect(westernDigits("۲۰۲۷")).toBe("2027");
   });
 
-  it("describes fields for the re-ask message", () => {
-    expect(describeFields(["andrewId"])).toBe("your Andrew ID");
-    expect(describeFields(["andrewId", "gradYear"])).toBe("your Andrew ID and graduation year");
-    expect(describeFields(["name", "andrewId", "gradYear"])).toBe("your name, Andrew ID and graduation year");
-  });
 });

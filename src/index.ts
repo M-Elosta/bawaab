@@ -51,8 +51,13 @@ const settings = new Settings(repo, config);
 logger.info({ group: settings.groupJid() ?? null, from: settings.source() }, "guarded group");
 bot = new Bot({ repo, wa, config, settings, logger });
 
-const outbox = new OutboxWorker({ repo, wa, config, logger });
+const outbox = new OutboxWorker({ repo, wa, config, settings, logger });
 void outbox.run();
+
+// Applicants whose quiet period ended move to review (checked every 15 seconds).
+const quietTimer = setInterval(() => {
+  bot?.processQuiet().catch((err: unknown) => logger.error({ err }, "quiet-period check failed"));
+}, 15_000);
 
 const daily = new DailyScheduler({ repo, bot, wa, config, settings, logger });
 daily.start();
@@ -65,6 +70,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     logger.info(`${signal} received, shutting down`);
     outbox.stop();
+    clearInterval(quietTimer);
     daily.stop();
     server.close();
     void wa.stop().finally(() => {

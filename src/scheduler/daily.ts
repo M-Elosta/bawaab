@@ -4,7 +4,7 @@ import { reminderMessage, summaryMessage } from "../bot/messages.ts";
 import { MAX_SEND_ATTEMPTS } from "../bot/outbox.ts";
 import { normalizeJid, phoneToJid, type WhatsApp } from "../bot/whatsapp.ts";
 import type { Config } from "../config.ts";
-import type { GroupSettings } from "../settings.ts";
+import type { BotSettings } from "../settings.ts";
 import { isExpired, isReminderDue } from "../core/deadlines.ts";
 import { addDays, addHours, formatLocal, localDate } from "../core/time.ts";
 import type { Repo } from "../db/queries.ts";
@@ -12,7 +12,7 @@ import type { Logger } from "../logger.ts";
 import { fajrTime, shouldRunDaily } from "./fajr.ts";
 
 export interface DailyDeps {
-  settings: GroupSettings;
+  settings: BotSettings;
   repo: Repo;
   bot: Bot;
   wa: WhatsApp;
@@ -56,7 +56,8 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
   const group = deps.settings.groupJid();
   for (const app of repo.listApplications("WAITING_REPLY")) {
     if (!group || normalizeJid(app.groupJid) !== normalizeJid(group)) continue;
-    if (!isReminderDue(app, now, config.REMINDER_AFTER_HOURS) || repo.hasUnsent(app.id, "reminder")) continue;
+    const timing = deps.settings.timing();
+    if (!isReminderDue(app, now, timing.reminderAfterHours, timing.reminderCount) || repo.hasUnsent(app.id, "reminder")) continue;
     repo.enqueue({ kind: "reminder", toJid: app.requesterJid, body: reminderMessage(deps.settings.groupName()), applicationId: app.id });
     repo.addEvent(app.id, "bot", "reminder_queued", "Reminder queued");
     reminders++;
@@ -65,11 +66,12 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
   // 4. Expire: no reply by the deadline -> reject in WhatsApp (no message), state EXPIRED.
   let expired = 0;
   for (const app of repo.listApplications("WAITING_REPLY")) {
-    if (!isExpired(app, now, config.REPLY_DEADLINE_HOURS)) continue;
+    const deadline = deps.settings.timing().replyDeadlineHours;
+    if (!isExpired(app, now, deadline)) continue;
     const result = await bot.decide(app.id, "reject", "EXPIRED", {
       actor: "bot",
       action: "expired",
-      detail: `No reply within ${config.REPLY_DEADLINE_HOURS} hours of the intro`,
+      detail: `No reply within ${deadline} hours of the intro`,
     });
     if (result.ok) expired++;
   }

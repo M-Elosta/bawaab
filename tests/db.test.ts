@@ -18,8 +18,8 @@ const G = "120363000000000000@g.us";
 describe("migrations", () => {
   it("applies once and records the version", () => {
     const { repo } = setup();
-    expect(repo.getMeta("schema_version")).toBe("2");
-    expect(migrate(repo.db)).toBe(2); // second run does nothing
+    expect(repo.getMeta("schema_version")).toBe("3");
+    expect(migrate(repo.db)).toBe(3); // second run does nothing
   });
 
   it("applies new numbered files in order, skipping ones already applied", () => {

@@ -233,10 +233,7 @@ describe("after a group switch", () => {
     expect(apps.map((a) => a.requesterJid).sort()).toEqual(["111111111111111@lid", "333@lid"]);
     expect(apps.find((a) => a.requesterJid === "333@lid")?.groupJid).toBe(NEW_GROUP);
     const intros = [];
-    for (let m = t.repo.nextUnsent(5); m; m = t.repo.nextUnsent(5)) {
-      intros.push(m.body);
-      t.repo.markSent(m.id);
-    }
+    for (const m of t.queued()) intros.push(m.body);
     expect(intros.at(-1)).toContain("joining New Group");
   });
 

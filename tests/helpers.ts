@@ -39,17 +39,31 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
     sleeps.push(ms);
   };
   const settings = new Settings(repo, config);
-  const bot = new Bot({ repo, wa, config, settings, logger, sleep });
-  const outbox = new OutboxWorker({ repo, wa, config, logger, sleep, random: () => 0.5 });
+  const bot = new Bot({ repo, wa, config, settings, logger, sleep, random: () => 0.5 });
+  const outbox = new OutboxWorker({ repo, wa, config, settings, logger, sleep, random: () => 0.5 });
   const advance = (ms: number) => {
     clock.now = new Date(clock.now.getTime() + ms);
   };
   const setNow = (iso: string) => {
     clock.now = new Date(iso);
   };
-  /** Send everything queued (each step "waits" the fake delay). */
+  /** Send everything queued, moving the clock forward to each message's send time. */
   const flush = async () => {
-    for (let i = 0; i < 100; i++) if ((await outbox.step()) === "idle") break;
+    for (let i = 0; i < 200; i++) {
+      const result = await outbox.step();
+      if (result !== "idle") continue;
+      const waiting = repo.db
+        .prepare("SELECT MIN(not_before) AS t FROM outbox WHERE sent_at IS NULL AND attempts < 5 AND not_before > ?")
+        .get(clock.now.toISOString()) as { t: string | null };
+      if (!waiting.t) break;
+      clock.now = new Date(waiting.t);
+    }
+  };
+  /** The applicant writes; then the quiet period passes and the bot settles it. */
+  const reply = async (text: string, fromJid = "111111111111111@lid", altJid?: string) => {
+    await bot.handleText({ fromJid, altJid, text });
+    clock.now = new Date(clock.now.getTime() + 10 * 60_000);
+    await bot.processQuiet();
   };
   const limiter = new LoginLimiter(() => clock.now.getTime());
   const app = createApp({ repo, bot, wa, settings, config, logger, limiter, secureCookies: false });
@@ -69,7 +83,16 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
       },
     };
   };
-  return { clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush, app, web, limiter };
+  /** Everything waiting in the outbox, oldest first (ignores the send time). */
+  const queued = () =>
+    (repo.db.prepare("SELECT id, kind, to_jid AS toJid, body, not_before AS notBefore FROM outbox WHERE sent_at IS NULL ORDER BY id").all() as {
+      id: number;
+      kind: string;
+      toJid: string;
+      body: string;
+      notBefore: string | null;
+    }[]);
+  return { queued, clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush, reply, app, web, limiter };
 }
 
 export const HOUR = 3_600_000;

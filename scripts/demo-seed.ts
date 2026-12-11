@@ -1,7 +1,7 @@
 // The five fake applicants for the Milestone 8 review dry run.
 // Only the first one should be approved; the rest should be flagged.
 // Everything except the real person you pass in is obviously fake.
-import { capRawReply } from "../src/core/parser.ts";
+import { storableMessage } from "../src/core/form.ts";
 import type { Repo } from "../src/db/queries.ts";
 
 export interface RealPerson {
@@ -48,11 +48,19 @@ export function seedDemo(repo: Repo, real: RealPerson): { id: number; jid: strin
     const app = repo.createApplication({ groupJid: DEMO_GROUP, requesterJid: jid, phone: a.phone, state: "WAITING_REPLY", actor: "bot", detail: "Demo applicant" });
     const reply = `Name: ${a.name}\nAndrew ID: ${a.andrewId}\nGraduation year: ${a.year}${a.extraText ? `\n\n${a.extraText}` : ""}`;
     repo.updateApplication(app.id, { introSentAt: repo.now().toISOString() });
+    repo.addMessage(app.id, "in", storableMessage(reply));
     repo.transition(app.id, "NEEDS_REVIEW", {
       actor: "bot",
       action: "replied",
       detail: "Valid reply received",
-      fields: { name: a.name, andrewId: a.andrewId, gradYear: a.year, rawReply: capRawReply(reply), repliedAt: repo.now().toISOString() },
+      fields: {
+        name: a.name,
+        andrewId: a.andrewId,
+        gradYear: a.year,
+        answers: { name: a.name, andrew_id: a.andrewId, grad_year: a.year },
+        answerSources: Object.fromEntries(["name", "andrew_id", "grad_year"].map((k) => [k, { from: "message" as const, at: repo.now().toISOString() }])),
+        repliedAt: repo.now().toISOString(),
+      },
     });
     return { id: app.id, jid, applicant: a };
   });

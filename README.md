@@ -49,7 +49,7 @@ flowchart TD
 
 1. Test Student taps "Request to join" on the group's invite link.
 2. Within a minute or two, the bot sends them a private message asking them to copy, fill in and send back three lines: name, Andrew ID, graduation year.
-3. They reply. The bot reads the three lines, even with extra spaces, Arabic digits or `@andrew.cmu.edu` on the end. If a line is missing it asks again for just that line. Once it has everything it says "Thank you, we received your details" and the application moves to **Needs review**.
+3. They reply, in as many messages as they like and in any format. Every message is saved to the application's conversation. Once they've been quiet for a few minutes, the bot reads the fields from what they wrote (even with extra spaces, Arabic digits or `@andrew.cmu.edu` on the end), says "Thank you, we received your details", and the application moves to **Needs review**. If they didn't use the form, the fields stay empty and the reviewer reads the conversation.
 4. The reviewer opens the dashboard, clicks the directory link to look up `tstudent1`, sees a current student with a matching name and class year, and presses **Approve**, then **Confirm**.
 5. Bawwab approves the request in WhatsApp and Test Student is added to the group. WhatsApp itself tells them, so the bot sends nothing else.
 
@@ -85,7 +85,6 @@ All screenshots use made-up data from the built-in demo.
 
 <!-- When the phone screenshots exist, replace this comment with:
 ![Intro message](docs/images/whatsapp-intro.png)
-![Re-ask message](docs/images/whatsapp-reask.png)
 ![Confirmation message](docs/images/whatsapp-received.png)
 -->
 
@@ -104,14 +103,7 @@ Graduation year:
 If we don't hear back within 3 days, your request will be closed.
 ```
 
-If a reply can't be read, the bot names only what's missing:
-
-```
-Sorry, I couldn't read your Andrew ID and graduation year. Please copy this, fill in all three lines, and send it back:
-...
-```
-
-After a valid reply:
+The lines to fill in come from the form fields in Settings. After they've replied and gone quiet for a few minutes:
 
 ```
 Thank you, we received your details. We'll review your request soon.
@@ -120,7 +112,8 @@ Thank you, we received your details. We'll review your request soon.
 ## Features
 
 - Private intro message for every join request, with one reminder and automatic expiry after 3 days.
-- Forgiving reply parser: case, spacing, dashes, Arabic-Indic digits, two-digit years, `@andrew.cmu.edu`, values on the next line, WhatsApp bold markers. Asks again (up to twice) for just the missing fields. Chit-chat like "give me a minute" doesn't count as a reply, and a student ID number typed by mistake is rejected and never stored.
+- Freeform replies: no exact format and no re-asks. The whole conversation is saved and shown to the reviewer; fields that follow the form fill in by themselves (case, spacing, dashes, Arabic-Indic digits, two-digit years, `@andrew.cmu.edu`, values on the next line), and the reviewer can fix any field. Runs of 6 or more digits (student ID numbers) are never stored.
+- Settings for the form fields and the timing: delays are ranges with a fresh random value every time, up to 3 reminders, the reply deadline and the daily cap.
 - Web dashboard: counts, tabs per state, a page per applicant with full history, notes, and a link to the directory.
 - Approve and reject from the dashboard; the change happens in WhatsApp immediately.
 - Blacklist by phone number or Andrew ID, checked at request time, at reply time and every morning.
@@ -267,11 +260,11 @@ Set `DASHBOARD_URL=https://your-server.your-tailnet.ts.net:9443`. Requests now a
 | `DIRECTORY_LOOKUP_URL` | blank | Link to look an Andrew ID up in the directory, with `{ANDREW_ID}` where the ID goes. To find it, search the directory for your own Andrew ID, copy the URL, and replace your ID with `{ANDREW_ID}`. Leave blank until you've checked it works. |
 | `LAT`, `LNG` | Doha | Coordinates used to calculate Fajr. |
 | `FAJR_OFFSET_MINUTES` | `0` | Run the daily job this many minutes after (or before, if negative) Fajr. |
-| `REMINDER_AFTER_HOURS` | `24` | Send one reminder at the first daily run at least this long after the intro. |
-| `REPLY_DEADLINE_HOURS` | `72` | Reject people who haven't replied this long after the intro. |
+| `REMINDER_AFTER_HOURS` | `24` | First-run default for the first reminder (hours after the intro). Change it in Settings. |
+| `REPLY_DEADLINE_HOURS` | `72` | First-run default for the reply deadline. Change it in Settings. |
 | `RETENTION_DAYS` | `30` | Wipe personal data of rejected, expired and cancelled applications after this many days. |
-| `MAX_MESSAGES_PER_DAY` | `60` | Most messages the bot sends per day. Extra messages wait for the next day. |
-| `SEND_DELAY_MIN_SEC`, `SEND_DELAY_MAX_SEC` | `20`, `90` | Random pause before each message, in seconds. |
+| `MAX_MESSAGES_PER_DAY` | `60` | First-run default for the daily message cap. Change it in Settings. |
+| `SEND_DELAY_MIN_SEC`, `SEND_DELAY_MAX_SEC` | `20`, `90` | First-run defaults for the random delay before the intro and between messages. Change them in Settings. |
 | `HOST` | `127.0.0.1` | Address the dashboard listens on. Leave it; Docker sets what it needs inside the container. |
 | `PORT` | `8080` | Dashboard port. |
 | `TZ` | `Asia/Qatar` | Time zone used to show times and count days. |

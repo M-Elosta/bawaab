@@ -23,7 +23,9 @@ import {
   type Role,
   type State,
 } from "../core/states.ts";
-import { addDays } from "../core/time.ts";
+import { addDays, localYear } from "../core/time.ts";
+import { normalizeEditedAnswer, primaryValues, validateFormFields } from "../core/form.ts";
+import { validateTiming } from "../core/timing.ts";
 import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
@@ -75,6 +77,9 @@ const DONE_MESSAGES: Record<string, string> = {
   reject_blacklist: "Rejected and blacklisted.",
   needs_human: "Marked as needing a human.",
   note: "Note saved.",
+  fields: "Fields saved.",
+  timing: "Timing saved.",
+  form: "Form fields saved.",
   added: "Added to the blacklist.",
   saved: "Settings saved.",
   unlink: "Unlinked. Scan the new QR code to link a phone.",
@@ -240,6 +245,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
       applicationPage(ctx(c), {
         app: application,
         events: repo.listEvents(id),
+        messages: repo.listMessages(id),
+        fields: settings.formFields(),
+        edits: repo.listFieldEdits(id),
         actions: availableActions(application.state, c.get("role"), perms()),
         directoryUrl: directoryUrl(config.DIRECTORY_LOOKUP_URL, application.andrewId),
         ...extra,
@@ -298,6 +306,40 @@ export function createApp(deps: WebDeps): Hono<Env> {
     if (action === "needs_human" && !note) return { text: "Write the reason it needs a human.", status: 400 };
     return undefined;
   };
+
+  // Edit the fields read from their messages (user and AI agent). Their messages stay as they are.
+  app.post("/applications/:id/fields", async (c) => {
+    const id = parseId(c.req.param("id"));
+    const application = id === undefined ? undefined : repo.getApplication(id);
+    if (id === undefined || !application) return c.notFound();
+    const body = await c.req.parseBody();
+    const role = c.get("role");
+    const fieldsList = settings.formFields();
+    const year = localYear(repo.now(), config.TZ);
+    const answers = { ...application.answers };
+    const sources = { ...application.answerSources };
+    const changed: string[] = [];
+    for (const f of fieldsList) {
+      const raw = str(body[`f_${f.id}`], 200);
+      const next = raw === "" ? undefined : normalizeEditedAnswer(f.type, raw, year);
+      if (raw !== "" && next === undefined) {
+        return showApplication(c, id, { error: `"${f.label}" doesn't look right${f.type === "andrew_id" ? " (an Andrew ID is letters and digits, starting with a letter)" : f.type === "year" ? " (use a 4-digit year)" : ""}. Nothing was saved.` }, 400);
+      }
+      const old = answers[f.id];
+      if (String(old ?? "") === String(next ?? "")) continue;
+      if (next === undefined) delete answers[f.id];
+      else answers[f.id] = next;
+      sources[f.id] = { from: "edit", actor: role, at: repo.now().toISOString() };
+      repo.addFieldEdit({ applicationId: id, fieldId: f.id, fieldLabel: f.label, oldValue: old === undefined ? null : String(old), newValue: next === undefined ? null : String(next), actor: role });
+      changed.push(f.label);
+    }
+    if (changed.length === 0) return c.redirect(`/applications/${id}`, 303);
+    const p = primaryValues(answers, fieldsList);
+    repo.updateApplication(id, { answers, answerSources: sources, name: p.name, andrewId: p.andrewId, gradYear: p.gradYear });
+    // The history names the fields, never their values (typed by the applicant).
+    repo.addEvent(id, role, "fields_edited", `Edited: ${changed.join(", ")}`);
+    return c.redirect(`/applications/${id}?done=fields`, 303);
+  });
 
   app.post("/applications/:id/note", async (c) => {
     const id = parseId(c.req.param("id"));
@@ -467,6 +509,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
         groupsError: error,
         notice: done ? DONE_MESSAGES[done] : undefined,
         agentMayReject: perms().agentMayReject,
+        timing: settings.timing(),
+        formFields: settings.formFields(),
       }),
     );
   });
@@ -483,7 +527,18 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   const settingsError = async (c: Context<Env>, error: string) => {
     const { groups, error: groupsError } = await loadGroups();
-    return c.html(settingsPage(ctx(c), { current: await groupCheck(), groups, groupsError, error, agentMayReject: perms().agentMayReject }), 400);
+    return c.html(
+      settingsPage(ctx(c), {
+        current: await groupCheck(),
+        groups,
+        groupsError,
+        error,
+        agentMayReject: perms().agentMayReject,
+        timing: settings.timing(),
+        formFields: settings.formFields(),
+      }),
+      400,
+    );
   };
 
   app.get("/settings/confirm", async (c) => {
@@ -493,6 +548,29 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const current = await groupCheck();
     const openInOldGroup = current.jid ? repo.listOpenApplications().filter((a) => a.groupJid === current.jid).length : 0;
     return c.html(settingsConfirmPage(ctx(c), { current, next: checked.next, name, openInOldGroup }));
+  });
+
+  app.post("/settings/timing", async (c) => {
+    const body = await c.req.parseBody();
+    const flat: Record<string, string> = {};
+    for (const [k, v] of Object.entries(body)) if (typeof v === "string") flat[k] = v;
+    const result = validateTiming(flat);
+    if (!result.ok) return settingsError(c, `Timing not saved. ${result.errors.join(" ")}`);
+    settings.setTiming(result.timing);
+    repo.addEvent(null, "user", "settings_changed", "Timing changed");
+    return c.redirect("/settings?done=timing", 303);
+  });
+
+  app.post("/settings/form", async (c) => {
+    const body = await c.req.parseBody();
+    const count = Math.min(Number(body.count) || 0, 20);
+    const rows = [];
+    for (let i = 0; i < count; i++) rows.push({ id: str(body[`id_${i}`], 40) || undefined, label: str(body[`label_${i}`], 200), type: str(body[`type_${i}`], 20) });
+    const result = validateFormFields(rows);
+    if (!result.ok) return settingsError(c, `Form fields not saved. ${result.error}`);
+    settings.setFormFields(result.fields);
+    repo.addEvent(null, "user", "settings_changed", `Form fields: ${result.fields.map((f) => f.label).join(", ")}`);
+    return c.redirect("/settings?done=form", 303);
   });
 
   app.post("/settings/agent", async (c) => {

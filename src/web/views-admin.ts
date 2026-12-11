@@ -4,7 +4,9 @@
 import { html, raw } from "hono/html";
 import type { GroupInfo, LinkState, LinkStatus } from "../bot/whatsapp.ts";
 import { formatPairingCode } from "../bot/whatsapp.ts";
+import { FIELD_TYPE_LABELS, FIELD_TYPES, MAX_FIELDS, type FormField } from "../core/form.ts";
 import { formatLocal } from "../core/time.ts";
+import { TIMING_LIMITS, type Timing } from "../core/timing.ts";
 import { layout, message, type PageContext } from "./views.ts";
 
 type Html = ReturnType<typeof html>;
@@ -216,6 +218,8 @@ export function settingsPage(
     notice?: string | undefined;
     error?: string | undefined;
     agentMayReject: boolean;
+    timing: Timing;
+    formFields: FormField[];
   },
 ): Html {
   return layout(
@@ -254,6 +258,8 @@ ${
 <p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>`
     : html`<p class="warning" role="alert">${d.groupsError ?? "Could not load the groups."}</p>`
 }
+${timingSection(d.timing)}
+${formSection(d.formFields)}
 <h2>AI agent</h2>
 <form method="post" action="/settings/agent">
   <p><label><input type="checkbox" name="agent_may_reject" value="1" ${d.agentMayReject ? html`checked` : ""}> The AI agent may reject applicants</label></p>
@@ -290,4 +296,61 @@ ${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}
 </form>
 <p><a href="/settings">Cancel and go back</a></p>`,
   );
+}
+
+function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec", label: string, r: { min: number; max: number }): Html {
+  const lim = TIMING_LIMITS[key];
+  return html`<fieldset>
+  <legend>${label}</legend>
+  <label for="${key}_min">From</label>
+  <input id="${key}_min" name="${key}_min" type="number" min="${lim.min}" max="${lim.max}" value="${r.min}" required>
+  <label for="${key}_max">To</label>
+  <input id="${key}_max" name="${key}_max" type="number" min="${lim.min}" max="${lim.max}" value="${r.max}" required>
+</fieldset>`;
+}
+
+function numberInput(key: keyof typeof TIMING_LIMITS, label: string, value: number): Html {
+  const lim = TIMING_LIMITS[key];
+  return html`<label for="${key}">${label}</label>
+<input id="${key}" name="${key}" type="number" min="${lim.min}" max="${lim.max}" value="${value}" required>`;
+}
+
+export function timingSection(t: Timing): Html {
+  return html`<h2>Timing</h2>
+<p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
+<form method="post" action="/settings/timing">
+  ${rangeInputs("introDelaySec", "Delay before the intro (seconds)", t.introDelaySec)}
+  ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
+  ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
+  ${numberInput("reminderAfterHours", "First reminder after (hours since the intro; each next reminder after the same time again)", t.reminderAfterHours)}
+  ${numberInput("reminderCount", "Number of reminders (0 to 3)", t.reminderCount)}
+  ${numberInput("replyDeadlineHours", "Reply deadline (hours since the intro)", t.replyDeadlineHours)}
+  ${numberInput("maxPerDay", "Daily message cap", t.maxPerDay)}
+  <p><button type="submit">Save timing</button></p>
+</form>`;
+}
+
+export function formSection(fields: FormField[]): Html {
+  const rows = [...fields, ...(fields.length < MAX_FIELDS ? [{ id: "", label: "", type: "text" as const }] : [])];
+  return html`<h2>Form fields</h2>
+<p><small>The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. The first Text field is used as the name.</small></p>
+<form method="post" action="/settings/form">
+  <div class="scroll"><table>
+    <caption>Fields (${fields.length})</caption>
+    <thead><tr><th scope="col">Label</th><th scope="col">Type</th></tr></thead>
+    <tbody>${rows.map(
+      (f, i) => html`<tr>
+      <td><input type="hidden" name="id_${i}" value="${f.id}">
+        <label for="label_${i}">${f.id ? `Field ${i + 1}` : "New field"}</label>
+        <input id="label_${i}" name="label_${i}" value="${f.label}" maxlength="80" dir="auto"></td>
+      <td><label for="type_${i}">Type</label>
+        <select id="type_${i}" name="type_${i}">${FIELD_TYPES.map(
+          (t) => html`<option value="${t}" ${t === f.type ? html`selected` : ""}>${FIELD_TYPE_LABELS[t]}</option>`,
+        )}</select></td>
+    </tr>`,
+    )}</tbody>
+  </table></div>
+  <input type="hidden" name="count" value="${rows.length}">
+  <p><button type="submit">Save form fields</button></p>
+</form>`;
 }
