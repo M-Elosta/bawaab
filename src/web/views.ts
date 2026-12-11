@@ -69,6 +69,7 @@ ol.thread li.out { align-self: flex-end; background: #e8f3ef; }
 ol.thread .meta { font-size: .8rem; color: #555; }
 ol.thread pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .2rem 0 0; font-family: inherit; }
 .source { font-size: .85rem; color: #555; }
+td input:not([type=checkbox]):not([type=hidden]), td select { width: 100%; }
 @media (max-width: 40rem) {
   main { padding: .6rem; }
   dl.fields { grid-template-columns: 1fr; }
@@ -182,8 +183,16 @@ const CONSEQUENCES: Record<DashboardAction, string> = {
 
 export function homePage(
   ctx: PageContext,
-  data: { tab: State | "ALL"; counts: Record<State, number>; applications: Application[] },
+  data: {
+    tab: State | "ALL";
+    group?: string | undefined;
+    groups: { jid: string; name: string }[];
+    counts: Record<State, number>;
+    applications: Application[];
+  },
 ): Html {
+  const groupName = (jid: string) => data.groups.find((g) => g.jid === jid)?.name ?? jid;
+  const groupQuery = data.group ? `&group=${encodeURIComponent(data.group)}` : "";
   const total = STATES.reduce((n, s) => n + data.counts[s], 0);
   const tabs: (State | "ALL")[] = [...STATES, "ALL"];
   const label = (t: State | "ALL") => (t === "ALL" ? "All" : STATE_LABELS[t]);
@@ -200,23 +209,37 @@ export function homePage(
 <nav class="tabs" aria-label="Filter by state">
   <ul>${tabs.map(
     (t) =>
-      html`<li><a href="/?tab=${t}" ${t === data.tab ? html`aria-current="page"` : ""}>${label(t)} (${count(t)})</a></li>`,
+      html`<li><a href="/?tab=${t}${groupQuery}" ${t === data.tab ? html`aria-current="page"` : ""}>${label(t)} (${count(t)})</a></li>`,
   )}</ul>
 </nav>
-${applicationsTable(ctx, `${label(data.tab)} (${data.applications.length})`, data.applications)}`,
+${
+  data.groups.length > 1
+    ? html`<form method="get" action="/">
+  <input type="hidden" name="tab" value="${data.tab}">
+  <label for="group">Group</label>
+  <select id="group" name="group">
+    <option value="">All groups</option>
+    ${data.groups.map((g) => html`<option value="${g.jid}" ${g.jid === data.group ? html`selected` : ""}>${g.name}</option>`)}
+  </select>
+  <button type="submit">Filter</button>
+</form>`
+    : ""
+}
+${applicationsTable(ctx, `${label(data.tab)}${data.group ? `, ${groupName(data.group)}` : ""} (${data.applications.length})`, data.applications, groupName)}`,
   );
 }
 
-function applicationsTable(ctx: PageContext, caption: string, apps: Application[]): Html {
+function applicationsTable(ctx: PageContext, caption: string, apps: Application[], groupName: (jid: string) => string): Html {
   if (apps.length === 0) return html`<p>No applications here.</p>`;
   return html`<div class="scroll"><table>
   <caption>${caption}</caption>
   <thead><tr>
-    <th scope="col">Applicant</th><th scope="col">Phone</th><th scope="col">Requested at</th><th scope="col">State</th>
+    <th scope="col">Applicant</th><th scope="col">Group</th><th scope="col">Phone</th><th scope="col">Requested at</th><th scope="col">State</th>
   </tr></thead>
   <tbody>${apps.map(
     (a) => html`<tr>
     <td><a href="/applications/${a.id}">${applicantLabel(a)}</a></td>
+    <td dir="auto">${groupName(a.groupJid)}</td>
     <td>${a.phone ? `+${a.phone}` : "unknown"}</td>
     <td>${formatLocal(a.requestedAt, ctx.tz)}</td>
     <td>${STATE_LABELS[a.state]}${a.state === "NEEDS_HUMAN" && a.humanReason ? html`: <span dir="auto">${a.humanReason}</span>` : ""}</td>
@@ -367,8 +390,12 @@ export function confirmPage(ctx: PageContext, data: { app: Application; action: 
 
 // ── Blacklist ────────────────────────────────────────────────────────────────
 
-export function blacklistPage(ctx: PageContext, data: { entries: BlacklistEntry[]; notice?: string | undefined; error?: string | undefined }): Html {
+export function blacklistPage(
+  ctx: PageContext,
+  data: { entries: BlacklistEntry[]; groups: { jid: string; name: string }[]; notice?: string | undefined; error?: string | undefined },
+): Html {
   const canEdit = ctx.role === "user";
+  const groupName = (jid: string | null) => (jid ? (data.groups.find((g) => g.jid === jid)?.name ?? jid) : "All groups");
   return layout(
     "Blacklist",
     ctx,
@@ -380,11 +407,12 @@ ${
         ? html`<p>The blacklist is empty.</p>`
         : html`<div class="scroll"><table>
   <caption>Blacklist entries (${data.entries.length})</caption>
-  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Reason</th><th scope="col">Added at</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
+  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th><th scope="col">Added at</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
   <tbody>${data.entries.map(
     (e) => html`<tr>
     <td>${e.kind === "phone" ? "Phone" : "Andrew ID"}</td>
     <td>${e.kind === "phone" ? `+${e.value}` : e.value}</td>
+    <td dir="auto">${groupName(e.groupJid)}</td>
     <td dir="auto">${e.reason ?? ""}</td>
     <td>${formatLocal(e.createdAt, ctx.tz)}</td>
     ${canEdit ? html`<td><a href="/blacklist/${e.id}/confirm-remove">Remove ${e.kind === "phone" ? "phone" : "Andrew ID"} ${e.value}</a></td>` : ""}
@@ -403,6 +431,11 @@ ${
   </select>
   <label for="value">Value (phone with country code, or Andrew ID)</label>
   <input id="value" name="value" required maxlength="100">
+  <label for="bl-group">Applies to</label>
+  <select id="bl-group" name="group">
+    <option value="">All groups</option>
+    ${data.groups.map((g) => html`<option value="${g.jid}">${g.name} only</option>`)}
+  </select>
   <label for="reason">Reason</label>
   <input id="reason" name="reason" maxlength="300" dir="auto">
   <p><button type="submit">Add to blacklist</button></p>

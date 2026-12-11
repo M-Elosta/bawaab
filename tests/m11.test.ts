@@ -115,9 +115,9 @@ describe("settings pages for timing and form fields", () => {
   it("the user changes the form fields and the intro uses them", async () => {
     const t = setup();
     const body = new URLSearchParams({ count: "3", id_0: "name", label_0: "Full name", type_0: "text", id_1: "", label_1: "Major", type_1: "text", id_2: "andrew_id", label_2: "", type_2: "andrew_id" });
-    const res = await t.web("user").request("/settings/form", { method: "POST", headers: FORM_POST, body: body.toString() });
+    const res = await t.web("user").request(`/settings/groups/${encodeURIComponent(GROUP)}/form`, { method: "POST", headers: FORM_POST, body: body.toString() });
     expect(res.status).toBe(303);
-    expect(t.settings.formFields()).toEqual([{ id: "name", label: "Full name", type: "text" }, { id: "major", label: "Major", type: "text" }]);
+    expect(t.settings.groups.formFor(GROUP)).toEqual([{ id: "name", label: "Full name", type: "text" }, { id: "major", label: "Major", type: "text" }]);
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     expect(t.queued()[0]?.body).toContain("Full name:\nMajor:\n");
   });
@@ -232,7 +232,7 @@ describe("migration 003 on existing data", () => {
         ('intro', 'a@lid', 'Assalamu alaikum', 1, 'x', '2026-12-01T00:01:00.000Z'),
         ('summary', 'admin', 'Bawwab: 1 new', NULL, 'x', '2026-12-01T02:00:00.000Z');
     `);
-    expect(migrate(db)).toBe(3);
+    expect(migrate(db)).toBeGreaterThanOrEqual(3);
     expect(db.prepare("SELECT direction, text FROM messages ORDER BY at").all()).toEqual([
       { direction: "out", text: "Assalamu alaikum" },
       { direction: "in", text: "Name: Ahmed" },

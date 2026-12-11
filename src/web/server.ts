@@ -26,18 +26,20 @@ import {
 import { addDays, localYear } from "../core/time.ts";
 import { normalizeEditedAnswer, primaryValues, validateFormFields } from "../core/form.ts";
 import { validateTiming } from "../core/timing.ts";
+import { parseStoredTexts, validateTexts } from "../core/texts.ts";
 import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
 import {
+  groupSettingsPage,
   pairCodePage,
   pairFormPage,
-  settingsConfirmPage,
   settingsPage,
   statusPage,
   whatsappConfirmPage,
   whatsappPage,
-  type GroupCheck,
+  type GroupHealth,
+  type GroupRow,
   type WhatsAppAction,
 } from "./views-admin.ts";
 import {
@@ -79,6 +81,7 @@ const DONE_MESSAGES: Record<string, string> = {
   note: "Note saved.",
   fields: "Fields saved.",
   timing: "Timing saved.",
+  texts: "Messages saved.",
   form: "Form fields saved.",
   added: "Added to the blacklist.",
   saved: "Settings saved.",
@@ -229,11 +232,17 @@ export function createApp(deps: WebDeps): Hono<Env> {
   app.get("/", (c) => {
     const tabParam = c.req.query("tab") ?? "NEEDS_REVIEW";
     const tab: State | "ALL" = tabParam === "ALL" ? "ALL" : isState(tabParam) ? tabParam : "NEEDS_REVIEW";
+    const groups = settings.groups.list();
+    const groupParam = c.req.query("group");
+    const group = groups.find((g) => g.jid === groupParam)?.jid;
+    const state = tab === "ALL" ? undefined : tab;
     return c.html(
       homePage(ctx(c), {
         tab,
+        group,
+        groups: groups.map((g) => ({ jid: g.jid, name: g.name })),
         counts: repo.countByState(),
-        applications: tab === "ALL" ? repo.listApplications() : repo.listApplications(tab),
+        applications: group ? repo.listApplicationsInGroup(group, state) : repo.listApplications(state),
       }),
     );
   });
@@ -246,7 +255,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         app: application,
         events: repo.listEvents(id),
         messages: repo.listMessages(id),
-        fields: settings.formFields(),
+        fields: settings.groups.formFor(application.groupJid),
         edits: repo.listFieldEdits(id),
         actions: availableActions(application.state, c.get("role"), perms()),
         directoryUrl: directoryUrl(config.DIRECTORY_LOOKUP_URL, application.andrewId),
@@ -314,7 +323,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     if (id === undefined || !application) return c.notFound();
     const body = await c.req.parseBody();
     const role = c.get("role");
-    const fieldsList = settings.formFields();
+    const fieldsList = settings.groups.formFor(application.groupJid);
     const year = localYear(repo.now(), config.TZ);
     const answers = { ...application.answers };
     const sources = { ...application.answerSources };
@@ -353,22 +362,26 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   // ── Blacklist ──────────────────────────────────────────────────────────────
 
+  const blacklistGroups = () => settings.groups.list().map((g) => ({ jid: g.jid, name: g.name }));
+
   app.get("/blacklist", (c) => {
     const done = c.req.query("done");
-    return c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), notice: done ? DONE_MESSAGES[done] : undefined }));
+    return c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), groups: blacklistGroups(), notice: done ? DONE_MESSAGES[done] : undefined }));
   });
 
   app.post("/blacklist", userOnly, async (c) => {
     const body = await c.req.parseBody();
     const kind = body.kind;
     const reason = str(body.reason, 300) || null;
-    const fail = (error: string) => c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), error }), 400);
+    const groupJid = str(body.group, 100) || null;
+    if (groupJid && !settings.groups.get(groupJid)) return c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), groups: blacklistGroups(), error: "Choose a group from the list." }), 400);
+    const fail = (error: string) => c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), groups: blacklistGroups(), error }), 400);
     if (!isBlacklistKind(kind)) return fail("Choose a kind: phone number or Andrew ID.");
     const value = normalizeBlacklistValue(kind, str(body.value, 100));
     if (!value) {
       return fail(kind === "phone" ? "That is not a valid phone number. Use digits with the country code, e.g. 97412345678." : "That is not a valid Andrew ID.");
     }
-    if (!repo.addBlacklist(kind, value, reason)) return fail(`${value} is already on the blacklist.`);
+    if (!repo.addBlacklist(kind, value, reason, groupJid)) return fail(`${value} is already on the blacklist.`);
     repo.addEvent(null, "user", "blacklist_add", `${kind} ${value}${reason ? `: ${reason}` : ""}`);
     return c.redirect("/blacklist?done=added", 303);
   });
@@ -412,13 +425,17 @@ export function createApp(deps: WebDeps): Hono<Env> {
     return phone ? maskPhone(phone) : undefined;
   };
 
-  const groupCheck = async (force = false): Promise<GroupCheck> => {
-    const jid = settings.groupJid();
-    const base: GroupCheck = { jid, name: settings.groupName(), source: settings.source() };
-    if (!jid) return base;
+  /** Health of every enabled group: is the bot in it, admin, approval on, how many waiting. */
+  const groupHealth = async (force = false): Promise<GroupHealth[]> => {
     const { groups, error } = await loadGroups(force);
-    if (error) return { ...base, lookupError: error };
-    return { ...base, info: groups?.find((g) => g.jid === jid) };
+    const waiting = repo.waitingByGroup();
+    return settings.groups.enabled().map((g) => ({
+      jid: g.jid,
+      name: g.name,
+      info: groups?.find((x) => x.jid === g.jid),
+      lookupError: error,
+      waiting: waiting[g.jid] ?? 0,
+    }));
   };
 
   app.get("/status", async (c) => {
@@ -432,7 +449,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       statusPage(ctx(c), {
         link: wa.linkStatus(),
         linkedNumber: linkedNumber(),
-        group: await groupCheck(),
+        groups: await groupHealth(),
         outbox: {
           waiting: repo.countUnsent(MAX_SEND_ATTEMPTS),
           failed: repo.countFailed(MAX_SEND_ATTEMPTS),
@@ -498,56 +515,106 @@ export function createApp(deps: WebDeps): Hono<Env> {
     return c.redirect(`/whatsapp?done=${action}`, 303);
   });
 
-  app.get("/settings", async (c) => {
-    const force = c.req.query("refresh") === "1";
+  /** Every group the bot is in (from WhatsApp), plus groups set up before that it has left. */
+  const settingsRows = async (force = false): Promise<{ rows: GroupRow[]; error?: string }> => {
     const { groups, error } = await loadGroups(force);
-    const done = c.req.query("done");
+    const configured = settings.groups.list();
+    const rows: GroupRow[] = (groups ?? []).map((g) => {
+      const conf = configured.find((x) => x.jid === g.jid);
+      return { jid: g.jid, whatsappName: g.name, info: g, enabled: !!conf?.enabled, name: conf?.name };
+    });
+    for (const conf of configured) if (!rows.some((r) => r.jid === conf.jid)) rows.push({ jid: conf.jid, whatsappName: undefined, enabled: conf.enabled, name: conf.name });
+    return { rows, ...(error ? { error } : {}) };
+  };
+
+  const showSettings = async (c: Context<Env>, extra: { notice?: string; error?: string } = {}, status: 200 | 400 = 200, force = false) => {
+    const { rows, error } = await settingsRows(force);
     return c.html(
       settingsPage(ctx(c), {
-        current: await groupCheck(),
-        groups,
+        rows,
         groupsError: error,
-        notice: done ? DONE_MESSAGES[done] : undefined,
         agentMayReject: perms().agentMayReject,
         timing: settings.timing(),
-        formFields: settings.formFields(),
+        ...extra,
       }),
+      status,
     );
+  };
+
+  app.get("/settings", async (c) => {
+    const done = c.req.query("done");
+    return showSettings(c, done && DONE_MESSAGES[done] ? { notice: DONE_MESSAGES[done] } : {}, 200, c.req.query("refresh") === "1");
   });
 
-  /** Validate a settings change. Returns the chosen group or an error in plain words. */
-  const checkSettings = async (groupJid: string, name: string): Promise<{ next: GroupInfo } | { error: string }> => {
-    if (!name) return { error: "Enter the group name to use in messages." };
-    const { groups, error } = await loadGroups();
-    if (error) return { error };
-    const next = groups?.find((g) => g.jid === groupJid);
-    if (!next) return { error: "Choose one of the groups in the list." };
-    return { next };
+  // Switch screening on or off for one group. Easy to undo, so no confirm page.
+  app.post("/settings/groups/toggle", async (c) => {
+    const body = await c.req.parseBody();
+    const jid = str(body.jid, 100);
+    const on = body.enable === "1";
+    const { rows } = await settingsRows();
+    const row = rows.find((r) => r.jid === jid);
+    if (!row) return showSettings(c, { error: "That group is not in the list." }, 400);
+    settings.groups.save(jid, { enabled: on, ...(row.name ? {} : { name: row.whatsappName ?? "our group" }) });
+    const open = repo.listOpenApplications().filter((a) => a.groupJid === jid).length;
+    repo.addEvent(null, "user", "settings_changed", `Screening ${on ? "on" : "off"} for ${row.whatsappName ?? jid}`);
+    logger.info({ group: jid, enabled: on }, "group screening changed");
+    const notice = on
+      ? `Screening is on for ${row.whatsappName ?? row.name ?? jid}.`
+      : `Screening is off for ${row.whatsappName ?? row.name ?? jid}. Its join requests are now ignored.${open ? ` ${open} open application(s) stay; you can still decide them.` : ""}`;
+    return showSettings(c, { notice });
+  });
+
+  const groupForEditing = async (jid: string) => {
+    const { rows } = await settingsRows();
+    const row = rows.find((r) => r.jid === jid);
+    if (!row) return undefined;
+    const conf = settings.groups.get(jid) ?? { jid, enabled: false, name: row.whatsappName ?? "our group", form: settings.groups.formFor(jid), texts: parseStoredTexts(null) };
+    return { row, conf };
   };
 
-  const settingsError = async (c: Context<Env>, error: string) => {
-    const { groups, error: groupsError } = await loadGroups();
-    return c.html(
-      settingsPage(ctx(c), {
-        current: await groupCheck(),
-        groups,
-        groupsError,
-        error,
-        agentMayReject: perms().agentMayReject,
-        timing: settings.timing(),
-        formFields: settings.formFields(),
-      }),
-      400,
-    );
-  };
+  app.get("/settings/groups/:jid", async (c) => {
+    const found = await groupForEditing(c.req.param("jid"));
+    if (!found) return c.notFound();
+    const done = c.req.query("done");
+    return c.html(groupSettingsPage(ctx(c), { ...found, notice: done ? DONE_MESSAGES[done] : undefined }));
+  });
 
-  app.get("/settings/confirm", async (c) => {
-    const name = str(c.req.query("name"), 100);
-    const checked = await checkSettings(str(c.req.query("group"), 100), name);
-    if ("error" in checked) return settingsError(c, checked.error);
-    const current = await groupCheck();
-    const openInOldGroup = current.jid ? repo.listOpenApplications().filter((a) => a.groupJid === current.jid).length : 0;
-    return c.html(settingsConfirmPage(ctx(c), { current, next: checked.next, name, openInOldGroup }));
+  app.post("/settings/groups/:jid", async (c) => {
+    const jid = c.req.param("jid");
+    const found = await groupForEditing(jid);
+    if (!found) return c.notFound();
+    const b = await c.req.parseBody();
+    const t = (k: string) => str(b[k], 4000);
+    const name = str(b.name, 100);
+    if (!name) return c.html(groupSettingsPage(ctx(c), { ...found, error: "Enter the group name used in messages." }), 400);
+    const result = validateTexts({
+      intro: t("intro"),
+      reminder: t("reminder"),
+      received: t("received"),
+      alsoReceived: t("alsoReceived"),
+      approved: { on: b.approved_on === "1", text: t("approved") },
+      rejected: { on: b.rejected_on === "1", text: t("rejected") },
+      expired: { on: b.expired_on === "1", text: t("expired") },
+    });
+    if (!result.ok) return c.html(groupSettingsPage(ctx(c), { ...found, error: `Not saved. ${result.error}` }), 400);
+    settings.groups.save(jid, { name, texts: result.texts, ...(settings.groups.get(jid) ? {} : { form: found.conf.form }) });
+    repo.addEvent(null, "user", "settings_changed", `Messages changed for ${found.row.whatsappName ?? jid}`);
+    return c.redirect(`/settings/groups/${encodeURIComponent(jid)}?done=texts`, 303);
+  });
+
+  app.post("/settings/groups/:jid/form", async (c) => {
+    const jid = c.req.param("jid");
+    const found = await groupForEditing(jid);
+    if (!found) return c.notFound();
+    const body = await c.req.parseBody();
+    const count = Math.min(Number(body.count) || 0, 20);
+    const rows = [];
+    for (let i = 0; i < count; i++) rows.push({ id: str(body[`id_${i}`], 40) || undefined, label: str(body[`label_${i}`], 200), type: str(body[`type_${i}`], 20) });
+    const result = validateFormFields(rows);
+    if (!result.ok) return c.html(groupSettingsPage(ctx(c), { ...found, error: `Form fields not saved. ${result.error}` }), 400);
+    settings.groups.save(jid, { form: result.fields, ...(settings.groups.get(jid) ? {} : { name: found.conf.name }) });
+    repo.addEvent(null, "user", "settings_changed", `Form fields for ${found.row.whatsappName ?? jid}: ${result.fields.map((f) => f.label).join(", ")}`);
+    return c.redirect(`/settings/groups/${encodeURIComponent(jid)}?done=form`, 303);
   });
 
   app.post("/settings/timing", async (c) => {
@@ -555,39 +622,16 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const flat: Record<string, string> = {};
     for (const [k, v] of Object.entries(body)) if (typeof v === "string") flat[k] = v;
     const result = validateTiming(flat);
-    if (!result.ok) return settingsError(c, `Timing not saved. ${result.errors.join(" ")}`);
+    if (!result.ok) return showSettings(c, { error: `Timing not saved. ${result.errors.join(" ")}` }, 400);
     settings.setTiming(result.timing);
     repo.addEvent(null, "user", "settings_changed", "Timing changed");
     return c.redirect("/settings?done=timing", 303);
-  });
-
-  app.post("/settings/form", async (c) => {
-    const body = await c.req.parseBody();
-    const count = Math.min(Number(body.count) || 0, 20);
-    const rows = [];
-    for (let i = 0; i < count; i++) rows.push({ id: str(body[`id_${i}`], 40) || undefined, label: str(body[`label_${i}`], 200), type: str(body[`type_${i}`], 20) });
-    const result = validateFormFields(rows);
-    if (!result.ok) return settingsError(c, `Form fields not saved. ${result.error}`);
-    settings.setFormFields(result.fields);
-    repo.addEvent(null, "user", "settings_changed", `Form fields: ${result.fields.map((f) => f.label).join(", ")}`);
-    return c.redirect("/settings?done=form", 303);
   });
 
   app.post("/settings/agent", async (c) => {
     const on = (await c.req.parseBody()).agent_may_reject === "1";
     repo.setMeta("agent_may_reject", on ? "1" : "0");
     repo.addEvent(null, "user", "settings_changed", `AI agent may reject: ${on ? "yes" : "no"}`);
-    return c.redirect("/settings?done=saved", 303);
-  });
-
-  app.post("/settings", async (c) => {
-    const body = await c.req.parseBody();
-    const name = str(body.name, 100);
-    const checked = await checkSettings(str(body.group, 100), name);
-    if ("error" in checked) return settingsError(c, checked.error);
-    settings.setGroup(checked.next.jid, name);
-    repo.addEvent(null, "user", "settings_changed", `Guarded group: ${checked.next.name} (${checked.next.jid}), name in messages: ${name}`);
-    logger.info({ group: checked.next.jid }, "guarded group changed from the dashboard");
     return c.redirect("/settings?done=saved", 303);
   });
 
@@ -616,6 +660,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
       action: action === "approve" ? "approved" : action === "reject" ? "rejected" : "rejected_and_blacklisted",
       detail: note,
       note,
+      // The group's approved / rejected message, if it's switched on. Never after a blacklisting.
+      message: action === "approve" ? (bot.decisionMessage(d.repo.getApplication(id)!, "approved") ?? null) : action === "reject" ? (bot.decisionMessage(d.repo.getApplication(id)!, "rejected") ?? null) : null,
     });
     if (action === "reject_blacklist" && (result.ok || result.cancelled)) {
       const application = d.repo.getApplication(id);

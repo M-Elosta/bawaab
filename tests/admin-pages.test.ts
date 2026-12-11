@@ -59,17 +59,19 @@ describe("/status", () => {
     expect((await get("/status")).body).toContain("not linked");
   });
 
-  it("warns when the bot is not admin or approval is off", async () => {
+  it("warns per enabled group when the bot is not admin or approval is off", async () => {
     const { t, get } = withApp();
-    t.settings.setGroup(NEW_GROUP, "New Group");
+    t.settings.groups.save(NEW_GROUP, { enabled: true, name: "New Group" });
     const { body } = await get("/status");
+    expect(body).toContain("<h2>Groups being screened</h2>");
     expect(body).toContain("The bot is not an admin of this group");
     expect(body).toContain("&quot;Approve new participants&quot; is off");
+    expect(body).toContain("<dt>Waiting for a decision</dt><dd>0</dd>");
   });
 
-  it("warns when no group is chosen or the bot is not in it", async () => {
+  it("warns when no group is switched on, or the bot left a group", async () => {
     const t1 = withApp({ GROUP_JID: "", GROUP_NAME: "" });
-    expect((await t1.get("/status")).body).toContain("No group is chosen yet");
+    expect((await t1.get("/status")).body).toContain("No group is switched on");
     const t2 = withApp();
     t2.t.wa.groups = [];
     expect((await t2.get("/status")).body).toContain("The bot is not in this group");
@@ -170,40 +172,54 @@ describe("pairing code", () => {
   });
 });
 
-describe("/settings: switching the guarded group", () => {
-  it("lists every group with members, admin and approval", async () => {
+describe("/settings: groups", () => {
+  it("lists every group the bot is in, with members, admin, approval and an on/off switch", async () => {
     const { get } = withApp();
     const { body } = await get("/settings");
-    expect(body).toContain("Groups the bot is in (2)");
-    expect(body).toContain('<label for="g0">New Group</label>');
-    expect(body).toContain('value="120363000000000000@g.us" required checked');
+    expect(body).toContain("Groups (2)");
+    expect(body).toContain('<td dir="auto">Test Group</td>');
+    expect(body).toContain('<input type="hidden" name="enable" value="0">'); // Test Group is on: offer "Switch off"
+    expect(body).toContain('<input type="hidden" name="enable" value="1">'); // New Group is off
+    expect(body).toContain(`href="/settings/groups/${encodeURIComponent(NEW_GROUP)}"`);
   });
 
-  it("confirm page warns about open applications and problems with the new group", async () => {
-    const { t, get } = withApp();
+  it("switching a group on and off; the agent can't", async () => {
+    const { t, post } = withApp();
+    const res = await post("/settings/groups/toggle", { jid: NEW_GROUP, enable: "1" });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Screening is on for New Group.");
+    expect(t.settings.groups.get(NEW_GROUP)).toMatchObject({ enabled: true, name: "New Group" });
+    expect((await post("/settings/groups/toggle", { jid: "123@g.us", enable: "1" })).status).toBe(400);
+    const agent = await t.web("agent").request("/settings/groups/toggle", { method: "POST", headers: SAME, body: `jid=${encodeURIComponent(GROUP)}&enable=0` });
+    expect(agent.status).toBe(403);
+    expect(t.settings.groups.isEnabled(GROUP)).toBe(true);
+  });
+
+  it("each group has its own name, message texts and form", async () => {
+    const { t, get, post } = withApp();
+    const page = await get(`/settings/groups/${encodeURIComponent(GROUP)}`);
+    expect(page.body).toContain("We only use these details to confirm you&#39;re a CMU student");
+    expect(page.body).toContain('name="expired_on" value="1" checked');
+    expect(page.body).not.toContain('name="approved_on" value="1" checked');
+    const bad = await post(`/settings/groups/${encodeURIComponent(GROUP)}`, {
+      name: "Test Group", intro: "no form here", reminder: "r", received: "x", alsoReceived: "a", approved: "y", rejected: "n", expired: "e",
+    });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).toContain("The intro must contain {FORM}");
+    const ok = await post(`/settings/groups/${encodeURIComponent(GROUP)}`, {
+      name: "The Test Group", intro: "Hi, joining {GROUP_NAME}?\n{FORM}", reminder: "Reminder for {GROUP_NAME}", received: "Got it", alsoReceived: "Also {GROUP_NAME}",
+      approved: "Welcome to {GROUP_NAME}", approved_on: "1", rejected: "No", expired: "Closed",
+    });
+    expect(ok.status).toBe(303);
+    const g = t.settings.groups.get(GROUP)!;
+    expect(g.name).toBe("The Test Group");
+    expect(g.texts.approved).toEqual({ on: true, text: "Welcome to {GROUP_NAME}" });
+    expect(g.texts.expired.on).toBe(false);
+    const form = await post(`/settings/groups/${encodeURIComponent(GROUP)}/form`, { count: "1", id_0: "", label_0: "Your name", type_0: "text" });
+    expect(form.status).toBe(303);
+    expect(t.settings.groups.formFor(GROUP)).toEqual([{ id: "your_name", label: "Your name", type: "text" }]);
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
-    const { status, body } = await get(`/settings/confirm?group=${encodeURIComponent(NEW_GROUP)}&name=New%20Group`);
-    expect(status).toBe(200);
-    expect(body).toContain("1 open application(s) belong to the current group");
-    expect(body).toContain("The bot is not an admin of this group");
-    expect(body).toContain('>Confirm: guard New Group as "New Group"</button>');
-  });
-
-  it("saves to the database, and the database wins over .env", async () => {
-    const { t, post } = withApp();
-    const res = await post("/settings", { group: NEW_GROUP, name: "The New Group" });
-    expect(res.status).toBe(303);
-    expect(t.repo.getMeta("group_jid")).toBe(NEW_GROUP);
-    expect(t.settings.groupJid()).toBe(NEW_GROUP);
-    expect(t.settings.groupName()).toBe("The New Group");
-    expect(t.settings.source()).toBe("dashboard");
-  });
-
-  it("refuses groups the bot is not in, and an empty name", async () => {
-    const { t, post } = withApp();
-    expect((await post("/settings", { group: "123@g.us", name: "X" })).status).toBe(400);
-    expect((await post("/settings", { group: NEW_GROUP, name: "  " })).status).toBe(400);
-    expect(t.repo.getMeta("group_jid")).toBeUndefined();
+    expect(t.queued()[0]?.body).toBe("Hi, joining The Test Group?\nYour name:");
   });
 
   it("escapes group names from WhatsApp", async () => {
@@ -215,52 +231,140 @@ describe("/settings: switching the guarded group", () => {
   });
 });
 
-describe("after a group switch", () => {
-  async function switched() {
+describe("several groups", () => {
+  async function twoGroups() {
+    const t = setup();
+    t.settings.groups.save(NEW_GROUP, { enabled: true, name: "New Group" });
+    return t;
+  }
+
+  it("ignores everything about groups that are switched off", async () => {
+    const t = setup();
+    await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: LID, action: "created" });
+    expect(t.repo.listApplications()).toHaveLength(0);
+    t.settings.groups.save(GROUP, { enabled: false });
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
+    expect(t.repo.listApplications()).toHaveLength(0);
+    expect(await t.bot.reconcile()).toEqual({ created: 0, cancelled: 0, approved: 0 });
+  });
+
+  it("each request uses its own group's name and texts", async () => {
+    const t = await twoGroups();
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
+    await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: "2@lid", action: "created" });
+    const bodies = t.queued().map((m) => m.body);
+    expect(bodies[0]).toContain("joining Test Group");
+    expect(bodies[1]).toContain("joining New Group");
+  });
+
+  it("one person, two groups: one form, an 'also received' note, and one reply counts for both", async () => {
+    const t = await twoGroups();
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
+    await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: LID, action: "created" });
+    expect(t.queued().map((m) => m.kind)).toEqual(["intro", "also_received"]);
+    expect(t.queued()[1]?.body).toBe("We've also received your request to join New Group.");
+    await t.flush();
+    await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027");
+    const apps = t.repo.listApplications();
+    expect(apps.map((a) => [a.groupJid, a.state, a.andrewId]).sort()).toEqual([
+      [NEW_GROUP, "NEEDS_REVIEW", "aali"],
+      [GROUP, "NEEDS_REVIEW", "aali"],
+    ].sort());
+    // One "received", not two.
+    expect(t.queued().filter((m) => m.kind === "received")).toHaveLength(1);
+    for (const a of apps) expect(t.repo.listMessages(a.id).filter((m) => m.direction === "in")).toHaveLength(1);
+  });
+
+  it("a second request after they already replied goes straight to review with their messages", async () => {
+    const t = await twoGroups();
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
+    await t.flush();
+    await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027");
+    await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: LID, action: "created" });
+    const second = t.repo.listApplications().find((a) => a.groupJid === NEW_GROUP)!;
+    expect(second).toMatchObject({ state: "NEEDS_REVIEW", andrewId: "aali" });
+    expect(t.repo.listMessages(second.id).filter((m) => m.direction === "in")).toHaveLength(1);
+  });
+
+  it("an old application in a switched-off group is still decided in its own group", async () => {
     const t = setup();
     t.wa.pending.push({ jid: LID });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     const old = t.repo.listApplications()[0]!;
-    t.settings.setGroup(NEW_GROUP, "New Group");
-    return { t, old };
-  }
-
-  it("screens requests for the new group only, using the new name", async () => {
-    const { t } = await switched();
-    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "222@lid", action: "created" });
-    await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: "333@lid", action: "created" });
-    const apps = t.repo.listApplications();
-    expect(apps.map((a) => a.requesterJid).sort()).toEqual(["111111111111111@lid", "333@lid"]);
-    expect(apps.find((a) => a.requesterJid === "333@lid")?.groupJid).toBe(NEW_GROUP);
-    const intros = [];
-    for (const m of t.queued()) intros.push(m.body);
-    expect(intros.at(-1)).toContain("joining New Group");
-  });
-
-  it("decides an old application in its own group", async () => {
-    const { t, old } = await switched();
+    t.settings.groups.save(GROUP, { enabled: false });
+    t.settings.groups.save(NEW_GROUP, { enabled: true, name: "New Group" });
+    t.wa.pending = [];
+    expect(await t.bot.reconcile()).toEqual({ created: 0, cancelled: 0, approved: 0 });
+    expect(t.repo.getApplication(old.id)?.state).toBe("WAITING_REPLY");
+    t.wa.pending.push({ jid: LID });
     const result = await t.bot.decide(old.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(result.ok).toBe(true);
     expect(t.wa.updates.at(-1)).toMatchObject({ groupJid: GROUP, requesterJid: LID });
   });
 
-  it("reconcile leaves the old group's open applications alone", async () => {
-    const { t, old } = await switched();
-    t.wa.pending = []; // the new group has no pending requests
-    expect(await t.bot.reconcile()).toEqual({ created: 0, cancelled: 0, approved: 0 });
-    expect(t.repo.getApplication(old.id)?.state).toBe("WAITING_REPLY");
+  it("reconciles every enabled group", async () => {
+    const t = await twoGroups();
+    t.wa.pending.push({ jid: "1@lid" });
+    const r = await t.bot.reconcile();
+    expect(r.created).toBe(2); // the fake lists the same pending person for both groups
+    expect(new Set(t.repo.listApplications().map((a) => a.groupJid))).toEqual(new Set([GROUP, NEW_GROUP]));
   });
 
-  it("still notices a withdrawal in the old group", async () => {
-    const { t, old } = await switched();
-    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "revoked" });
-    expect(t.repo.getApplication(old.id)?.state).toBe("CANCELLED");
-  });
-
-  it("ignores join requests when no group is chosen", async () => {
-    const t = setup({ env: { GROUP_JID: "", GROUP_NAME: "" } });
+  it("sends the group's approved message only when it's switched on", async () => {
+    const t = setup();
+    t.wa.pending.push({ jid: LID });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
-    expect(t.repo.listApplications()).toHaveLength(0);
-    expect(await t.bot.reconcile()).toEqual({ created: 0, cancelled: 0, approved: 0 });
+    await t.flush();
+    await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027");
+    const id = t.repo.listApplications()[0]!.id;
+    const g = t.settings.groups.get(GROUP)!;
+    t.settings.groups.save(GROUP, { texts: { ...g.texts, approved: { on: true, text: "Welcome to {GROUP_NAME}" } } });
+    const res = await t.web("user").request(`/applications/${id}/action`, { method: "POST", headers: SAME, body: "action=approve" });
+    expect(res.status).toBe(303);
+    expect(t.queued().find((m) => m.kind === "approved")?.body).toBe("Welcome to Test Group");
+  });
+
+  it("filters the list by group and shows the group column", async () => {
+    const t = await twoGroups();
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
+    await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: "2@lid", action: "created" });
+    const all = await (await t.web().request("/?tab=WAITING_REPLY")).text();
+    expect(all).toContain("<th scope=\"col\">Group</th>");
+    expect(all).toContain(">Applicant #1</a>");
+    expect(all).toContain(">Applicant #2</a>");
+    const one = await (await t.web().request(`/?tab=WAITING_REPLY&group=${encodeURIComponent(NEW_GROUP)}`)).text();
+    expect(one).not.toContain(">Applicant #1</a>");
+    expect(one).toContain(">Applicant #2</a>");
+  });
+
+  it("a blacklist entry can be limited to one group", async () => {
+    const t = await twoGroups();
+    t.repo.addBlacklist("phone", "97411111111", "only here", NEW_GROUP);
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: "97411111111@s.whatsapp.net", action: "created" });
+    await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: "x@lid", phoneJid: "97411111111@s.whatsapp.net", action: "created" });
+    const states = Object.fromEntries(t.repo.listApplications().map((a) => [a.groupJid, a.state]));
+    expect(states).toEqual({ [GROUP]: "WAITING_REPLY", [NEW_GROUP]: "REJECTED" });
+  });
+});
+
+describe("migration 004 on existing data", () => {
+  it("turns the group chosen in the dashboard (M9) into the first enabled group, keeping its form", async () => {
+    const Database = (await import("better-sqlite3")).default;
+    const { copyFileSync, mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { dirname, join } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const { migrate } = await import("../src/db/connection.ts");
+    const migrations = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "db", "migrations");
+    const dir = mkdtempSync(join(tmpdir(), "mig3-"));
+    for (const f of ["001_init.sql", "002_accounts.sql", "003_conversations.sql"]) copyFileSync(join(migrations, f), join(dir, f));
+    const db = new Database(":memory:");
+    migrate(db, dir);
+    db.exec(`INSERT INTO meta (key, value) VALUES ('group_jid', '${NEW_GROUP}'), ('group_name', 'CMU-Q Group'),
+      ('form_fields', '[{"id":"name","label":"Full name","type":"text"}]')`);
+    migrate(db);
+    expect(db.prepare("SELECT jid, enabled, name, form_json FROM groups").all()).toEqual([
+      { jid: NEW_GROUP, enabled: 1, name: "CMU-Q Group", form_json: '[{"id":"name","label":"Full name","type":"text"}]' },
+    ]);
   });
 });

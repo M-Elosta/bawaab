@@ -7,6 +7,7 @@ import { formatPairingCode } from "../bot/whatsapp.ts";
 import { FIELD_TYPE_LABELS, FIELD_TYPES, MAX_FIELDS, type FormField } from "../core/form.ts";
 import { formatLocal } from "../core/time.ts";
 import { TIMING_LIMITS, type Timing } from "../core/timing.ts";
+import { MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
 import { layout, message, type PageContext } from "./views.ts";
 
 type Html = ReturnType<typeof html>;
@@ -19,25 +20,37 @@ export const LINK_STATE_LABELS: Record<LinkState, string> = {
   stopped: "Stopped",
 };
 
-export interface GroupCheck {
-  jid: string | undefined;
+/** One enabled group, as WhatsApp reports it. */
+export interface GroupHealth {
+  jid: string;
+  /** The name used in messages. */
   name: string;
-  source: "dashboard" | "env" | "none";
-  /** The group as WhatsApp reports it, if we could look it up. */
   info?: GroupInfo | undefined;
-  /** Why we couldn't look it up. */
+  /** Why it couldn't be looked up. */
   lookupError?: string | undefined;
+  /** Applications waiting on a decision. */
+  waiting: number;
 }
 
-/** Plain-words problems with the guarded group. Empty when all is well. */
-export function groupWarnings(g: GroupCheck): string[] {
-  if (!g.jid) return ["No group is chosen yet, so join requests are ignored. Choose one in Settings."];
+/** Plain-words problems with an enabled group. Empty when all is well. */
+export function groupWarnings(g: { lookupError?: string | undefined; info?: GroupInfo | undefined }): string[] {
   if (g.lookupError) return [g.lookupError];
-  if (!g.info) return ["The bot is not in this group (or the group no longer exists). Choose another group in Settings."];
+  if (!g.info) return ["The bot is not in this group (or the group no longer exists). Switch it off in Settings."];
   const out: string[] = [];
   if (!g.info.botIsAdmin) out.push("The bot is not an admin of this group, so it cannot approve or reject requests. Make it an admin in WhatsApp.");
   if (!g.info.approvalRequired) out.push("\"Approve new participants\" is off, so people join without being screened. Turn it on in the group settings.");
   return out;
+}
+
+/** A row on the settings page: a group the bot is in, or one it was set up for. */
+export interface GroupRow {
+  jid: string;
+  /** The group's name in WhatsApp (undefined if the bot is no longer in it). */
+  whatsappName: string | undefined;
+  info?: GroupInfo | undefined;
+  enabled: boolean;
+  /** The name used in messages, once set up. */
+  name: string | undefined;
 }
 
 function yesNo(v: boolean): string {
@@ -49,13 +62,12 @@ function yesNo(v: boolean): string {
 export interface StatusData {
   link: LinkStatus;
   linkedNumber: string | undefined;
-  group: GroupCheck;
+  groups: GroupHealth[];
   outbox: { waiting: number; failed: number; sentToday: number; maxPerDay: number };
   daily: { todaysFajr: string; lastRun: string | undefined; nextRun: string | "due" };
 }
 
 export function statusPage(ctx: PageContext, d: StatusData): Html {
-  const warnings = groupWarnings(d.group);
   return layout(
     "Status",
     ctx,
@@ -69,21 +81,28 @@ export function statusPage(ctx: PageContext, d: StatusData): Html {
 ${d.link.state !== "connected" ? html`<p class="warning" role="alert">WhatsApp is not connected. Nothing is sent and no requests are handled until it is.</p>` : ""}
 ${ctx.role === "user" ? html`<p><a href="/whatsapp">Manage the WhatsApp link</a></p>` : ""}
 
-<h2>Guarded group</h2>
+<h2>Groups being screened</h2>
+${
+  d.groups.length === 0
+    ? html`<p class="warning" role="alert">No group is switched on, so join requests are ignored.${ctx.role === "user" ? html` Switch one on in <a href="/settings">Settings</a>.` : ""}</p>`
+    : d.groups.map((g) => {
+        const warnings = groupWarnings(g);
+        return html`<h3 dir="auto">${g.info?.name ?? g.name}</h3>
 <dl class="fields">
-  <dt>Name used in messages</dt><dd>${d.group.name}</dd>
-  <dt>WhatsApp group</dt><dd>${d.group.info ? d.group.info.name : d.group.jid ?? "none chosen"}</dd>
+  <dt>Name used in messages</dt><dd dir="auto">${g.name}</dd>
   ${
-    d.group.info
-      ? html`<dt>Members</dt><dd>${d.group.info.size}</dd>
-  <dt>Bot is admin</dt><dd>${yesNo(d.group.info.botIsAdmin)}</dd>
-  <dt>Approve new participants</dt><dd>${d.group.info.approvalRequired ? "on" : "off"}</dd>`
+    g.info
+      ? html`<dt>Members</dt><dd>${g.info.size}</dd>
+  <dt>Bot is admin</dt><dd>${yesNo(g.info.botIsAdmin)}</dd>
+  <dt>Approve new participants</dt><dd>${g.info.approvalRequired ? "on" : "off"}</dd>`
       : ""
   }
-  <dt>Chosen in</dt><dd>${d.group.source === "dashboard" ? "the dashboard" : d.group.source === "env" ? ".env (first-run default)" : "nowhere yet"}</dd>
+  <dt>Waiting for a decision</dt><dd>${g.waiting}</dd>
 </dl>
-${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}
-${ctx.role === "user" ? html`<p><a href="/settings">Change the guarded group</a></p>` : ""}
+${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}`;
+      })
+}
+${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are screened</a></p>` : ""}
 
 <h2>Outbox</h2>
 <dl class="fields">
@@ -212,14 +231,12 @@ export function whatsappConfirmPage(ctx: PageContext, action: WhatsAppAction, li
 export function settingsPage(
   ctx: PageContext,
   d: {
-    current: GroupCheck;
-    groups: GroupInfo[] | undefined;
+    rows: GroupRow[];
     groupsError?: string | undefined;
     notice?: string | undefined;
     error?: string | undefined;
     agentMayReject: boolean;
     timing: Timing;
-    formFields: FormField[];
   },
 ): Html {
   return layout(
@@ -227,39 +244,34 @@ export function settingsPage(
     ctx,
     html`<h1>Settings</h1>
 ${message(d.notice, d.error)}
-<h2>Guarded group now</h2>
-<dl class="fields">
-  <dt>WhatsApp group</dt><dd>${d.current.info?.name ?? d.current.jid ?? "none chosen"}</dd>
-  <dt>Name used in messages</dt><dd>${d.current.name}</dd>
-</dl>
-<h2>Choose the guarded group</h2>
+<h2>Groups</h2>
+<p><small>Only groups switched on are screened. Join requests for all other groups are ignored completely.</small></p>
+${d.groupsError ? html`<p class="warning" role="alert">${d.groupsError}</p>` : ""}
 ${
-  d.groups
-    ? d.groups.length === 0
-      ? html`<p>The bot is not in any group. Add its number to your group in WhatsApp first.</p>`
-      : html`<form method="get" action="/settings/confirm">
-<table>
-  <caption>Groups the bot is in (${d.groups.length})</caption>
-  <thead><tr><th scope="col">Choose</th><th scope="col">Group</th><th scope="col">Members</th><th scope="col">Bot is admin</th><th scope="col">Approve new participants</th></tr></thead>
-  <tbody>${d.groups.map(
-    (g, i) => html`<tr>
-    <td><input type="radio" id="g${i}" name="group" value="${g.jid}" required ${g.jid === d.current.jid ? html`checked` : ""}></td>
-    <td><label for="g${i}">${g.name}</label></td>
-    <td>${g.size}</td>
-    <td>${yesNo(g.botIsAdmin)}</td>
-    <td>${g.approvalRequired ? "on" : "off"}</td>
+  d.rows.length === 0
+    ? html`<p>The bot is not in any group yet. Add its number to your group in WhatsApp first.</p>`
+    : html`<div class="scroll"><table>
+  <caption>Groups (${d.rows.length})</caption>
+  <thead><tr><th scope="col">Group</th><th scope="col">Members</th><th scope="col">Bot is admin</th><th scope="col">Approve new participants</th><th scope="col">Screening</th><th scope="col">Messages and form</th></tr></thead>
+  <tbody>${d.rows.map(
+    (r) => html`<tr>
+    <td dir="auto">${r.whatsappName ?? html`${r.name ?? r.jid} <small>(the bot is no longer in this group)</small>`}</td>
+    <td>${r.info ? r.info.size : ""}</td>
+    <td>${r.info ? yesNo(r.info.botIsAdmin) : ""}</td>
+    <td>${r.info ? (r.info.approvalRequired ? "on" : "off") : ""}</td>
+    <td><form method="post" action="/settings/groups/toggle">
+      <input type="hidden" name="jid" value="${r.jid}">
+      <input type="hidden" name="enable" value="${r.enabled ? "0" : "1"}">
+      <strong>${r.enabled ? "On" : "Off"}</strong>
+      <button type="submit">${r.enabled ? "Switch off" : "Switch on"}</button>
+    </form></td>
+    <td><a href="/settings/groups/${encodeURIComponent(r.jid)}">Edit messages and form</a></td>
   </tr>`,
   )}</tbody>
-</table>
-<label for="name">Group name used in the bot's messages</label>
-<input id="name" name="name" required maxlength="100" value="${d.current.source === "none" ? "" : d.current.name}">
-<p><button type="submit">Review the change</button></p>
-</form>
+</table></div>
 <p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>`
-    : html`<p class="warning" role="alert">${d.groupsError ?? "Could not load the groups."}</p>`
 }
 ${timingSection(d.timing)}
-${formSection(d.formFields)}
 <h2>AI agent</h2>
 <form method="post" action="/settings/agent">
   <p><label><input type="checkbox" name="agent_may_reject" value="1" ${d.agentMayReject ? html`checked` : ""}> The AI agent may reject applicants</label></p>
@@ -269,32 +281,45 @@ ${formSection(d.formFields)}
   );
 }
 
-export function settingsConfirmPage(
+export function groupSettingsPage(
   ctx: PageContext,
-  d: { current: GroupCheck; next: GroupInfo; name: string; openInOldGroup: number },
+  d: {
+    row: GroupRow;
+    conf: { jid: string; enabled: boolean; name: string; form: FormField[]; texts: GroupTexts };
+    notice?: string | undefined;
+    error?: string | undefined;
+  },
 ): Html {
-  const switching = d.current.jid !== d.next.jid;
-  const warnings = groupWarnings({ jid: d.next.jid, name: d.name, source: "dashboard", info: d.next });
+  const { conf } = d;
+  const area = (key: "intro" | "reminder" | "received" | "alsoReceived", rows = 3) => html`<label for="${key}">${TEXT_LABELS[key]}</label>
+  <textarea id="${key}" name="${key}" rows="${rows}" maxlength="${MAX_TEXT}" dir="auto" required>${conf.texts[key]}</textarea>`;
+  const optional = (key: "approved" | "rejected" | "expired") => html`<fieldset>
+  <legend>${TEXT_LABELS[key]}</legend>
+  <label><input type="checkbox" name="${key}_on" value="1" ${conf.texts[key].on ? html`checked` : ""}> Send this message</label>
+  <label for="${key}">Text</label>
+  <textarea id="${key}" name="${key}" rows="2" maxlength="${MAX_TEXT}" dir="auto" required>${conf.texts[key].text}</textarea>
+</fieldset>`;
   return layout(
-    "Confirm: change settings",
+    "Group messages and form",
     ctx,
-    html`<h1>Confirm: change the guarded group settings</h1>
-<dl class="fields">
-  <dt>Group</dt><dd>${switching ? html`${d.current.info?.name ?? d.current.jid ?? "none"} → <strong>${d.next.name}</strong>` : d.next.name}</dd>
-  <dt>Name in messages</dt><dd>${d.current.name === d.name ? d.name : html`${d.current.name} → <strong>${d.name}</strong>`}</dd>
-</dl>
-${
-  switching && d.openInOldGroup > 0
-    ? html`<p class="warning" role="alert">${d.openInOldGroup} open application(s) belong to the current group. They stay open: you can still approve or reject them from the dashboard, which acts in the old group. The bot stops screening new requests for the old group, sends those applicants no reminder, and still expires the ones who never reply.</p>`
-    : ""
-}
-${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}
-<form method="post" action="/settings">
-  <input type="hidden" name="group" value="${d.next.jid}">
-  <input type="hidden" name="name" value="${d.name}">
-  <button type="submit">Confirm: guard ${d.next.name} as "${d.name}"</button>
+    html`<h1>Messages and form: <span dir="auto">${d.row.whatsappName ?? conf.name}</span></h1>
+${message(d.notice, d.error)}
+<p>Screening is <strong>${conf.enabled ? "on" : "off"}</strong> for this group. <a href="/settings">Back to Settings</a></p>
+<h2>Messages</h2>
+<p><small>Placeholders: {GROUP_NAME} is the name below, {FORM} is the form lines. The intro must contain {FORM}.</small></p>
+<form method="post" action="/settings/groups/${encodeURIComponent(conf.jid)}">
+  <label for="name">Group name used in messages</label>
+  <input id="name" name="name" required maxlength="100" value="${conf.name}" dir="auto">
+  ${area("intro", 12)}
+  ${area("reminder")}
+  ${area("received")}
+  ${area("alsoReceived")}
+  ${optional("approved")}
+  ${optional("rejected")}
+  ${optional("expired")}
+  <p><button type="submit">Save messages</button></p>
 </form>
-<p><a href="/settings">Cancel and go back</a></p>`,
+${formSection(conf.form, `/settings/groups/${encodeURIComponent(conf.jid)}/form`)}`,
   );
 }
 
@@ -330,11 +355,11 @@ export function timingSection(t: Timing): Html {
 </form>`;
 }
 
-export function formSection(fields: FormField[]): Html {
+export function formSection(fields: FormField[], action: string): Html {
   const rows = [...fields, ...(fields.length < MAX_FIELDS ? [{ id: "", label: "", type: "text" as const }] : [])];
   return html`<h2>Form fields</h2>
 <p><small>The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. The first Text field is used as the name.</small></p>
-<form method="post" action="/settings/form">
+<form method="post" action="${action}">
   <div class="scroll"><table>
     <caption>Fields (${fields.length})</caption>
     <thead><tr><th scope="col">Label</th><th scope="col">Type</th></tr></thead>

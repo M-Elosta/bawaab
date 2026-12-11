@@ -65,7 +65,18 @@ export interface AppEvent {
   detail: string | null;
 }
 
-export type OutboxKind = "intro" | "reminder" | "reask" | "received" | "summary";
+export type OutboxKind =
+  | "intro"
+  | "reminder"
+  | "reask"
+  | "received"
+  | "summary"
+  | "message"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "also_received"
+  | "alert";
 
 export interface OutboxMessage {
   id: number;
@@ -183,6 +194,7 @@ function toBlacklist(r: Row): BlacklistEntry {
     value: r.value as string,
     reason: (r.reason as string | null) ?? null,
     createdAt: r.created_at as string,
+    groupJid: (r.group_jid as string | null) ?? null,
   };
 }
 
@@ -278,6 +290,25 @@ export class Repo {
 
   listOpenApplications(): Application[] {
     return (this.db.prepare(`SELECT * FROM applications WHERE state IN (${OPEN_LIST}) ORDER BY id`).all() as Row[]).map(toApplication);
+  }
+
+  /** Applications in one group, newest first (for the group filter). */
+  listApplicationsInGroup(groupJid: string, state?: State, limit = 500): Application[] {
+    const rows = state
+      ? this.db.prepare("SELECT * FROM applications WHERE group_jid = ? AND state = ? ORDER BY requested_at DESC, id DESC LIMIT ?").all(groupJid, state, limit)
+      : this.db.prepare("SELECT * FROM applications WHERE group_jid = ? ORDER BY requested_at DESC, id DESC LIMIT ?").all(groupJid, limit);
+    return (rows as Row[]).map(toApplication);
+  }
+
+  /** Open applications waiting on a decision, per group. */
+  waitingByGroup(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const r of this.db
+      .prepare("SELECT group_jid, COUNT(*) AS n FROM applications WHERE state IN ('NEEDS_REVIEW','NEEDS_HUMAN') GROUP BY group_jid")
+      .all() as { group_jid: string; n: number }[]) {
+      out[r.group_jid] = r.n;
+    }
+    return out;
   }
 
   countByState(): Record<State, number> {
@@ -389,10 +420,11 @@ export class Repo {
   }
 
   /** Add an entry (value must already be normalized). Returns false if it was already there. */
-  addBlacklist(kind: BlacklistKind, value: string, reason: string | null): boolean {
+  /** groupJid null = every group. One entry per value: an existing value is left as it is. */
+  addBlacklist(kind: BlacklistKind, value: string, reason: string | null, groupJid: string | null = null): boolean {
     const result = this.db
-      .prepare("INSERT INTO blacklist (kind, value, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (kind, value) DO NOTHING")
-      .run(kind, value, reason, this.nowIso());
+      .prepare("INSERT INTO blacklist (kind, value, reason, created_at, group_jid) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, value) DO NOTHING")
+      .run(kind, value, reason, this.nowIso(), groupJid);
     return result.changes === 1;
   }
 
@@ -400,7 +432,11 @@ export class Repo {
     return this.db.prepare("DELETE FROM blacklist WHERE id = ?").run(id).changes === 1;
   }
 
-  findBlacklisted(who: { phone?: string | null | undefined; andrewId?: string | null | undefined }): BlacklistEntry | undefined {
+  findBlacklisted(who: {
+    phone?: string | null | undefined;
+    andrewId?: string | null | undefined;
+    groupJid?: string | null | undefined;
+  }): BlacklistEntry | undefined {
     return findMatch(this.listBlacklist(), who);
   }
 
@@ -463,6 +499,13 @@ export class Repo {
 
   addMessage(applicationId: number, direction: "in" | "out", text: string): void {
     this.db.prepare("INSERT INTO messages (application_id, direction, text, at) VALUES (?, ?, ?, ?)").run(applicationId, direction, text, this.nowIso());
+  }
+
+  /** Copy one application's incoming messages to another (same person, another group). */
+  copyIncomingMessages(fromId: number, toId: number): void {
+    this.db
+      .prepare("INSERT INTO messages (application_id, direction, text, at) SELECT ?, 'in', text, at FROM messages WHERE application_id = ? AND direction = 'in' ORDER BY at, id")
+      .run(toId, fromId);
   }
 
   listMessages(applicationId: number): StoredMessage[] {

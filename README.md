@@ -121,7 +121,8 @@ Thank you, we received your details. We'll review your request soon.
 - Safe sending: one message at a time, a random pause between messages, and a daily cap. Queued messages survive a restart and are never sent twice.
 - Daily job after Fajr with catch-up if the server was off, plus a WhatsApp summary for the owner.
 - Status page: WhatsApp connection, the guarded group's health (bot is admin, approval on), the send queue and the next daily run.
-- Link WhatsApp from the dashboard by scanning a QR code on the page (or with a pairing code), unlink, and choose which group to guard, all without touching the server.
+- Link WhatsApp from the dashboard by scanning a QR code on the page (or with a pairing code), and unlink, without touching the server.
+- Several groups at once, each switched on or off, with its own name, form fields and message texts. One person asking to join two groups gets one form, and their reply counts for both. Blacklist entries apply to every group or to one.
 - Built for an AI reviewer as well as a human one: plain HTML, labeled forms, buttons that say exactly what they do, no browser pop-ups.
 - One process, one SQLite file, one Docker container.
 
@@ -144,7 +145,7 @@ Read this before you deploy.
 - **The number can be banned.** WhatsApp can block a number that behaves like a bot. Bawwab keeps sending slow and rare (a 20 to 90 second pause, at most 60 messages a day, nothing sent on approval or rejection), but there is no guarantee.
 - **Use a dedicated number.** Never link your personal WhatsApp. Get a cheap prepaid SIM for the bot.
 - **WhatsApp updates can break it.** When WhatsApp changes how its web client works, Baileys needs an update and so might Bawwab. Expect occasional maintenance.
-- **It is built for one setup.** One group per deployment, CMU-style fields (Andrew ID, graduation year), Changing these means editing the code.
+- **It is built around CMU.** The default form and texts ask for an Andrew ID and graduation year, and the directory link points to CMU. The form and texts can be changed per group in Settings.
 - **The bot doesn't verify anyone by itself.** It collects details and keeps records. A human (or an AI agent, supervised by one) still checks the directory and decides.
 
 ## Quick start
@@ -211,9 +212,9 @@ If the dashboard is open on the same phone that has to scan, choose **Link with 
 
 The login is saved in `data/auth/`, so you won't link again unless WhatsApp logs the device out.
 
-### 6. Choose the group to guard
+### 6. Choose the groups to screen
 
-Go to **Status > Change the guarded group** (`/settings`). It lists every group the bot is in, with its member count and whether the bot is an admin and approval is on. Pick your group, check the name the bot will use in its messages, and confirm. The **Status** page warns you if anything about the group is wrong.
+Go to **Settings**. It lists every group the bot is in, with its member count and whether the bot is an admin and approval is on. Switch on each group you want screened; all other groups are ignored. **Edit messages and form** sets, per group, the name used in messages, the form fields, and every message text (intro, reminder, received, approved, rejected, expired). The **Status** page warns you if anything about a group is wrong.
 
 ### 7. Try it
 
@@ -253,8 +254,8 @@ Set `DASHBOARD_URL=https://your-server.your-tailnet.ts.net:9443`. Requests now a
 |---|---|---|
 | `USER_PASSWORD_HASH` | (required) | Hash of the user's dashboard password, from `npm run hash-password`. |
 | `AGENT_PASSWORD_HASH` | blank | Hash of the AI agent's password. Leave blank if no AI agent reviews. |
-| `GROUP_JID` | blank | Optional. The group to guard, until you choose one in `/settings` (step 6). `npm run list-groups` prints JIDs (WhatsApp's internal IDs for chats). |
-| `GROUP_NAME` | blank | Optional. The group name used in the bot's messages, until you set it in `/settings`. |
+| `GROUP_JID` | blank | Optional. On the very first start, this group is switched on. After that, groups are managed in Settings (step 6). `npm run list-groups` prints JIDs (WhatsApp's internal IDs for chats). |
+| `GROUP_NAME` | blank | Optional. The name used in messages for that first group. |
 | `ADMIN_PHONE` | (required) | The owner's WhatsApp number, digits only with country code (`97412345678`). Receives the daily summary. |
 | `DASHBOARD_URL` | (required) | The dashboard's Tailscale address (step 3). Included in the daily summary. |
 | `DIRECTORY_LOOKUP_URL` | blank | Link to look an Andrew ID up in the directory, with `{ANDREW_ID}` where the ID goes. To find it, search the directory for your own Andrew ID, copy the URL, and replace your ID with `{ANDREW_ID}`. Leave blank until you've checked it works. |

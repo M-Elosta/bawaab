@@ -48,7 +48,7 @@ const wa = new BaileysWhatsApp({
   },
 });
 const settings = new Settings(repo, config);
-logger.info({ group: settings.groupJid() ?? null, from: settings.source() }, "guarded group");
+logger.info({ groups: settings.groups.enabled().map((g) => g.jid) }, "enabled groups");
 bot = new Bot({ repo, wa, config, settings, logger });
 
 const outbox = new OutboxWorker({ repo, wa, config, settings, logger });

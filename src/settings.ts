@@ -1,58 +1,34 @@
-// Settings changed from the dashboard (/settings), stored in the meta table.
-// .env GROUP_JID / GROUP_NAME are only first-run defaults: once a group is
-// chosen in the dashboard, the database wins.
+// Settings changed from the dashboard, stored in the database.
+// .env values are only first-run defaults: once something is saved in the
+// dashboard, the database wins.
 import type { Config } from "./config.ts";
-import { DEFAULT_FORM, isFieldId, isFieldType, type FormField } from "./core/form.ts";
 import { parseStoredTiming, type Timing } from "./core/timing.ts";
 import type { Repo } from "./db/queries.ts";
+import { Groups, type GroupDirectory } from "./groups.ts";
 
 type SettingsConfig = Pick<
   Config,
   "GROUP_JID" | "GROUP_NAME" | "SEND_DELAY_MIN_SEC" | "SEND_DELAY_MAX_SEC" | "REMINDER_AFTER_HOURS" | "REPLY_DEADLINE_HOURS" | "MAX_MESSAGES_PER_DAY"
 >;
 
-export interface GroupSettings {
-  /** The guarded group's JID, or undefined if none is chosen yet. */
-  groupJid(): string | undefined;
-  /** The group name used in the bot's messages. */
-  groupName(): string;
-}
-
 /** What the bot reads from settings while it works. */
-export interface BotSettings extends GroupSettings {
+export interface BotSettings {
   timing(): Timing;
-  /** The form fields applicants fill in. */
-  formFields(): FormField[];
+  groups: GroupDirectory;
+  /** Today's daily message cap (lower during warm-up). */
+  dailyCap?(): number;
 }
 
 export class Settings implements BotSettings {
   private readonly repo: Repo;
   private readonly config: SettingsConfig;
+  readonly groups: Groups;
 
   constructor(repo: Repo, config: SettingsConfig) {
     this.repo = repo;
     this.config = config;
-  }
-
-  groupJid(): string | undefined {
-    return this.repo.getMeta("group_jid") ?? this.config.GROUP_JID;
-  }
-
-  groupName(): string {
-    return this.repo.getMeta("group_name") ?? this.config.GROUP_NAME ?? "our group";
-  }
-
-  /** Where the current group came from, for the status and settings pages. */
-  source(): "dashboard" | "env" | "none" {
-    if (this.repo.getMeta("group_jid")) return "dashboard";
-    return this.config.GROUP_JID ? "env" : "none";
-  }
-
-  setGroup(jid: string, name: string): void {
-    this.repo.db.transaction(() => {
-      this.repo.setMeta("group_jid", jid);
-      this.repo.setMeta("group_name", name);
-    })();
+    this.groups = new Groups(repo);
+    this.groups.ensureFromEnv(config.GROUP_JID, config.GROUP_NAME);
   }
 
   /** .env values are only the defaults until timing is saved in the dashboard. */
@@ -75,24 +51,5 @@ export class Settings implements BotSettings {
 
   setTiming(t: Timing): void {
     this.repo.setMeta("timing", JSON.stringify(t));
-  }
-
-  formFields(): FormField[] {
-    const raw = this.repo.getMeta("form_fields");
-    if (!raw) return DEFAULT_FORM.map((f) => ({ ...f }));
-    try {
-      const list = JSON.parse(raw) as unknown[];
-      const fields = list.filter(
-        (f): f is FormField =>
-          !!f && typeof f === "object" && isFieldId((f as FormField).id) && typeof (f as FormField).label === "string" && isFieldType((f as FormField).type),
-      );
-      return fields.length ? fields : DEFAULT_FORM.map((f) => ({ ...f }));
-    } catch {
-      return DEFAULT_FORM.map((f) => ({ ...f }));
-    }
-  }
-
-  setFormFields(fields: FormField[]): void {
-    this.repo.setMeta("form_fields", JSON.stringify(fields));
   }
 }

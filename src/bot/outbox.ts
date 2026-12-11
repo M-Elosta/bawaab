@@ -106,7 +106,7 @@ export class OutboxWorker {
     repo.markSent(msg.id);
     if (msg.applicationId !== null) {
       const now = repo.now().toISOString();
-      if (msg.kind === "intro") repo.updateApplication(msg.applicationId, { introSentAt: now });
+      if (msg.kind === "intro" || msg.kind === "also_received") repo.updateApplication(msg.applicationId, { introSentAt: now });
       if (msg.kind === "reminder") {
         const app = repo.getApplication(msg.applicationId);
         repo.updateApplication(msg.applicationId, { reminderSentAt: now, reminderCount: (app?.reminderCount ?? 0) + 1 });

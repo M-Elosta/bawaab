@@ -212,7 +212,8 @@ export function validateFormFields(input: { id?: string | undefined; label: stri
     usedLabels.add(key);
     let id = raw.id && isFieldId(raw.id) && !usedIds.has(raw.id) ? raw.id : undefined;
     if (!id) {
-      const base = (key.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "field").slice(0, 30);
+      const words = label.replace(/\([^)]*\)/g, "").toLowerCase();
+      const base = (words.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "field").slice(0, 30);
       id = base;
       for (let n = 2; usedIds.has(id); n++) id = `${base}_${n}`;
     }
