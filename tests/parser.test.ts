@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   capRawReply,
-  describeFields,
   MAX_RAW_REPLY,
   normalizeAndrewId,
   parseReply,
@@ -14,12 +13,12 @@ const YEAR = 2026;
 describe("parseReply", () => {
   it("reads the exact template", () => {
     const r = parseReply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027", YEAR);
-    expect(r).toEqual({ name: "Ahmed Ali", andrewId: "aali", gradYear: 2027, problems: [] });
+    expect(r).toMatchObject({ name: "Ahmed Ali", andrewId: "aali", gradYear: 2027, problems: [], labeled: ["name", "andrewId", "gradYear"] });
   });
 
   it("handles extra spaces, odd case, dashes and Windows line endings", () => {
     const r = parseReply("   NAME   -   Ahmed    Ali  \r\n  andrewid :  AALI \r\n GRAD YEAR-2027  ", YEAR);
-    expect(r).toEqual({ name: "Ahmed Ali", andrewId: "aali", gradYear: 2027, problems: [] });
+    expect(r).toMatchObject({ name: "Ahmed Ali", andrewId: "aali", gradYear: 2027, problems: [] });
   });
 
   it("accepts the short labels 'andrew' and 'year'", () => {
@@ -44,8 +43,9 @@ describe("parseReply", () => {
   });
 
   it("treats wrong labels as missing", () => {
-    const r = parseReply("Full name: Ahmed\nID: aali\nClass: 2027", YEAR);
+    const r = parseReply("Full name: Ahmed\nStudent number: aali\nClass: 2027", YEAR);
     expect(r.problems).toEqual(["name", "andrewId", "gradYear"]);
+    expect(r.labeled).toEqual([]);
   });
 
   it("treats invalid values as problems", () => {
@@ -80,9 +80,9 @@ describe("parseReply", () => {
     expect(parseReply("Name: First\nName: Second", YEAR).name).toBe("First");
   });
 
-  it("caps names at 80 characters", () => {
-    expect(parseReply(`Name: ${"a".repeat(81)}`, YEAR).problems).toContain("name");
-    expect(parseReply(`Name: ${"a".repeat(80)}`, YEAR).name).toHaveLength(80);
+  it("caps text answers at 200 characters", () => {
+    expect(parseReply(`Name: ${"a".repeat(201)}`, YEAR).problems).toContain("name");
+    expect(parseReply(`Name: ${"a".repeat(200)}`, YEAR).name).toHaveLength(200);
   });
 
   it("handles a 2000-character reply", () => {
@@ -91,6 +91,41 @@ describe("parseReply", () => {
     expect(text.length).toBeGreaterThan(1950);
     expect(parseReply(text, YEAR).problems).toEqual([]);
     expect(capRawReply(text)).toHaveLength(MAX_RAW_REPLY);
+  });
+
+  it("reads the intro's own line, with its hint in brackets", () => {
+    const r = parseReply("Name: Ahmed Ali\nAndrew ID (the part before @andrew.cmu.edu): aali\nGraduation year: 2027", YEAR);
+    expect(r).toMatchObject({ andrewId: "aali", problems: [] });
+  });
+
+  it("accepts 'ID' as a label for the Andrew ID", () => {
+    expect(parseReply("ID: aali", YEAR).andrewId).toBe("aali");
+    expect(parseReply("id - aali", YEAR).andrewId).toBe("aali");
+  });
+
+  it("rejects a student ID number and removes it from the text to store", () => {
+    const r = parseReply("Name: Ahmed Ali\nID: 1002475325\nGraduation year: 2027", YEAR);
+    expect(r.andrewId).toBeUndefined();
+    expect(r.problems).toEqual(["andrewId"]);
+    expect(r.labeled).toContain("andrewId");
+    expect(r.redacted).not.toContain("1002475325");
+    expect(r.redacted).toContain("ID: [number removed]");
+    expect(r.redacted).toContain("Name: Ahmed Ali");
+  });
+
+  it("removes ID numbers written in Arabic digits or on the next line", () => {
+    expect(parseReply("Andrew ID: ١٠٠٢٤٧٥٣٢٥", YEAR).redacted).toBe("Andrew ID: [number removed]");
+    expect(parseReply("Andrew ID:\n1002475325", YEAR).redacted).toBe("Andrew ID:\n[number removed]");
+  });
+
+  it("leaves numbers on other lines alone", () => {
+    expect(parseReply("Name: Ahmed\nGraduation year: 2027", YEAR).redacted).toContain("2027");
+  });
+
+  it("marks chit-chat as no labels at all", () => {
+    for (const text of ["Wait give me a bit", "I'm on a phone call", "ok", "id like to join please", "Thanks!"]) {
+      expect(parseReply(text, YEAR).labeled).toEqual([]);
+    }
   });
 
   it("does not choke on an empty message", () => {
@@ -113,9 +148,4 @@ describe("helpers", () => {
     expect(westernDigits("۲۰۲۷")).toBe("2027");
   });
 
-  it("describes fields for the re-ask message", () => {
-    expect(describeFields(["andrewId"])).toBe("your Andrew ID");
-    expect(describeFields(["andrewId", "gradYear"])).toBe("your Andrew ID and graduation year");
-    expect(describeFields(["name", "andrewId", "gradYear"])).toBe("your name, Andrew ID and graduation year");
-  });
 });

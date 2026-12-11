@@ -61,7 +61,7 @@ describe("outbox worker", () => {
     await t.outbox.step();
     // A "restart" is just a new worker reading the same table.
     const { OutboxWorker } = await import("../src/bot/outbox.ts");
-    const again = new OutboxWorker({ repo: t.repo, wa: t.wa, config: t.config, logger: t.logger, sleep: async () => {} });
+    const again = new OutboxWorker({ repo: t.repo, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger, sleep: async () => {} });
     expect(await again.step()).toBe("idle");
     expect(t.wa.sent).toHaveLength(1);
   });

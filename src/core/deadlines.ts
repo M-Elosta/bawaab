@@ -8,14 +8,20 @@ function hoursSinceIntro(app: Application, now: Date): number | undefined {
   return (now.getTime() - new Date(app.introSentAt).getTime()) / HOUR;
 }
 
-/** WAITING_REPLY, intro sent at least `afterHours` ago, no reminder yet. */
-export function isReminderDue(app: Application, now: Date, afterHours: number): boolean {
+/**
+ * WAITING_REPLY, still owing a reminder (fewer than `count` sent), and the next one is due:
+ * reminder k (1, 2, 3) is due `k * afterHours` after the intro. Someone who already
+ * wrote (and is in their quiet period) gets no reminder.
+ */
+export function isReminderDue(app: Application, now: Date, afterHours: number, count = 1): boolean {
   const h = hoursSinceIntro(app, now);
-  return app.state === "WAITING_REPLY" && app.reminderSentAt === null && h !== undefined && h >= afterHours;
+  const next = app.reminderCount + 1;
+  return app.state === "WAITING_REPLY" && app.repliedAt === null && next <= count && h !== undefined && h >= next * afterHours;
 }
 
-/** WAITING_REPLY, intro sent at least `deadlineHours` ago. NEEDS_REVIEW and FLAGGED never expire. */
+/** WAITING_REPLY, intro sent at least `deadlineHours` ago. NEEDS_REVIEW and NEEDS_HUMAN never expire. */
 export function isExpired(app: Application, now: Date, deadlineHours: number): boolean {
   const h = hoursSinceIntro(app, now);
-  return app.state === "WAITING_REPLY" && h !== undefined && h >= deadlineHours;
+  // Someone who replied is never expired: their quiet period will move them to review.
+  return app.state === "WAITING_REPLY" && app.repliedAt === null && h !== undefined && h >= deadlineHours;
 }

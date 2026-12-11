@@ -6,7 +6,7 @@
 export const STATES = [
   "WAITING_REPLY", // bot sent the intro, waiting for the applicant's details
   "NEEDS_REVIEW", // applicant replied, a reviewer must check them
-  "FLAGGED", // reviewer wants Mo to decide
+  "NEEDS_HUMAN", // the AI agent wants a person to decide
   "APPROVED", // let into the group
   "REJECTED", // refused (by a reviewer, or blacklisted)
   "EXPIRED", // never replied within the deadline, refused automatically
@@ -16,7 +16,7 @@ export const STATES = [
 export type State = (typeof STATES)[number];
 
 /** States where the WhatsApp request is still waiting for a decision. At most one per person. */
-export const OPEN_STATES = ["WAITING_REPLY", "NEEDS_REVIEW", "FLAGGED"] as const satisfies readonly State[];
+export const OPEN_STATES = ["WAITING_REPLY", "NEEDS_REVIEW", "NEEDS_HUMAN"] as const satisfies readonly State[];
 
 /** States an application can be created in. REJECTED = blacklisted at request time. */
 export const INITIAL_STATES = ["WAITING_REPLY", "REJECTED"] as const satisfies readonly State[];
@@ -29,8 +29,8 @@ export const INITIAL_STATES = ["WAITING_REPLY", "REJECTED"] as const satisfies r
 // │               │ REJECTED      blacklisted Andrew ID, sweep, or reviewer   │
 // │               │ APPROVED      an admin approved them inside WhatsApp      │
 // │               │ CANCELLED     withdrew, or request gone                   │
-// │ NEEDS_REVIEW  │ APPROVED, REJECTED, FLAGGED, CANCELLED                    │
-// │ FLAGGED       │ APPROVED, REJECTED, CANCELLED                             │
+// │ NEEDS_REVIEW  │ APPROVED, REJECTED, NEEDS_HUMAN, CANCELLED                │
+// │ NEEDS_HUMAN   │ APPROVED, REJECTED, CANCELLED                             │
 // │ APPROVED      │ (final)                                                   │
 // │ REJECTED      │ (final)                                                   │
 // │ EXPIRED       │ (final)                                                   │
@@ -38,8 +38,8 @@ export const INITIAL_STATES = ["WAITING_REPLY", "REJECTED"] as const satisfies r
 // └───────────────┴──────────────────────────────────────────────────────────┘
 export const TRANSITIONS: Readonly<Record<State, readonly State[]>> = {
   WAITING_REPLY: ["NEEDS_REVIEW", "EXPIRED", "REJECTED", "APPROVED", "CANCELLED"],
-  NEEDS_REVIEW: ["APPROVED", "REJECTED", "FLAGGED", "CANCELLED"],
-  FLAGGED: ["APPROVED", "REJECTED", "CANCELLED"],
+  NEEDS_REVIEW: ["APPROVED", "REJECTED", "NEEDS_HUMAN", "CANCELLED"],
+  NEEDS_HUMAN: ["APPROVED", "REJECTED", "CANCELLED"],
   APPROVED: [],
   REJECTED: [],
   EXPIRED: [],
@@ -65,7 +65,7 @@ export function isState(value: unknown): value is State {
 export const STATE_LABELS: Readonly<Record<State, string>> = {
   WAITING_REPLY: "Waiting for reply",
   NEEDS_REVIEW: "Needs review",
-  FLAGGED: "Flagged",
+  NEEDS_HUMAN: "Needs a human",
   APPROVED: "Approved",
   REJECTED: "Rejected",
   EXPIRED: "Expired",
@@ -73,20 +73,34 @@ export const STATE_LABELS: Readonly<Record<State, string>> = {
 };
 
 // Who did something. Stored in events.actor and applications.decided_by.
-export const ACTORS = ["bot", "mo", "claude", "whatsapp"] as const;
+// user = the owner or an admin, signed in with the user password.
+// agent = a browser AI agent, signed in with the agent password.
+export const ACTORS = ["bot", "user", "agent", "whatsapp"] as const;
 export type Actor = (typeof ACTORS)[number];
 
 export function isActor(value: unknown): value is Actor {
   return typeof value === "string" && (ACTORS as readonly string[]).includes(value);
 }
 
-// Buttons on the dashboard. Each one is a state change that must be in TRANSITIONS.
+/** Who can sign in to the dashboard. */
+export const ROLES = ["user", "agent"] as const;
+export type Role = (typeof ROLES)[number];
+
+export const ACTOR_LABELS: Readonly<Record<Actor, string>> = {
+  bot: "Bot",
+  user: "User",
+  agent: "AI agent",
+  whatsapp: "WhatsApp",
+};
+
+// Buttons on the dashboard. Each one is a state change that must be in TRANSITIONS,
+// and lists who may use it. The server enforces this, not just the page.
 export const DASHBOARD_ACTIONS = {
-  approve: { from: ["NEEDS_REVIEW", "FLAGGED"], to: "APPROVED" },
-  reject: { from: ["WAITING_REPLY", "NEEDS_REVIEW", "FLAGGED"], to: "REJECTED" },
-  reject_blacklist: { from: ["WAITING_REPLY", "NEEDS_REVIEW", "FLAGGED"], to: "REJECTED" },
-  flag: { from: ["NEEDS_REVIEW"], to: "FLAGGED" },
-} as const satisfies Record<string, { from: readonly State[]; to: State }>;
+  approve: { from: ["NEEDS_REVIEW", "NEEDS_HUMAN"], to: "APPROVED", roles: ["user", "agent"] },
+  // Reject's confirm page can also blacklist and send the group's rejection message (user only).
+  reject: { from: ["WAITING_REPLY", "NEEDS_REVIEW", "NEEDS_HUMAN"], to: "REJECTED", roles: ["user"] },
+  needs_human: { from: ["NEEDS_REVIEW"], to: "NEEDS_HUMAN", roles: ["agent", "user"] },
+} as const satisfies Record<string, { from: readonly State[]; to: State; roles: readonly Role[] }>;
 
 export type DashboardAction = keyof typeof DASHBOARD_ACTIONS;
 
@@ -94,8 +108,19 @@ export function isDashboardAction(value: unknown): value is DashboardAction {
   return typeof value === "string" && Object.hasOwn(DASHBOARD_ACTIONS, value);
 }
 
-export function availableActions(state: State): DashboardAction[] {
-  return (Object.keys(DASHBOARD_ACTIONS) as DashboardAction[]).filter((a) =>
-    (DASHBOARD_ACTIONS[a].from as readonly State[]).includes(state),
+/** What a role may do. `agentMayReject` is the "AI agent may reject" setting. */
+export interface Permissions {
+  agentMayReject: boolean;
+}
+
+export function roleMay(role: Role, action: DashboardAction, perms: Permissions): boolean {
+  if (role === "agent" && action === "reject" && perms.agentMayReject) return true;
+  return (DASHBOARD_ACTIONS[action].roles as readonly Role[]).includes(role);
+}
+
+/** Actions available for this state (and, if given, this role). */
+export function availableActions(state: State, role?: Role, perms: Permissions = { agentMayReject: false }): DashboardAction[] {
+  return (Object.keys(DASHBOARD_ACTIONS) as DashboardAction[]).filter(
+    (a) => (DASHBOARD_ACTIONS[a].from as readonly State[]).includes(state) && (!role || roleMay(role, a, perms)),
   );
 }

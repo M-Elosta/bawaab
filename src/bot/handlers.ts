@@ -1,15 +1,18 @@
 // What the bot does when something happens in WhatsApp.
 // All WhatsApp access goes through the WhatsApp interface, so this is tested with the fake.
 import type { Config } from "../config.ts";
-import { capRawReply, describeFields, FIELDS, MAX_REASKS, parseReply, type Field } from "../core/parser.ts";
+import type { BotSettings } from "../settings.ts";
+import { primaryValues, readConversation, readForm, renderForm, storableMessage, type Answer } from "../core/form.ts";
+import { pick } from "../core/timing.ts";
 import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
 import { localYear } from "../core/time.ts";
-import { TransitionError, type Application, type Repo } from "../db/queries.ts";
+import { TransitionError, type AnswerSource, type Application, type ApplicationUpdate, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
-import { introMessage, reaskMessage, RECEIVED_MESSAGE } from "./messages.ts";
+import { DEFAULT_TEXTS, renderText, type GroupTexts } from "../core/texts.ts";
 import {
   normalizeJid,
   phoneFromPnJid,
+  phoneToJid,
   type IncomingText,
   type JoinRequestEvent,
   type ParticipantsAddedEvent,
@@ -20,11 +23,18 @@ import {
 export interface BotDeps {
   repo: Repo;
   wa: WhatsApp;
-  config: Pick<Config, "GROUP_JID" | "GROUP_NAME" | "TZ">;
+  config: Pick<Config, "TZ"> & Partial<Pick<Config, "ADMIN_PHONE" | "DASHBOARD_URL">>;
+  /** Group, timing and form settings. Read on every use: they can change. */
+  settings: BotSettings;
+  /** Random numbers for the delays (tests pass a fixed one). */
+  random?: () => number;
   logger: Logger;
   /** Waits before checking group membership after an admin handled a request in WhatsApp. */
   sleep?: (ms: number) => Promise<void>;
 }
+
+/** Messages a decision can send, per the group's settings. */
+export type DecisionMessageKind = "approved" | "rejected" | "expired";
 
 export type DecisionResult =
   | { ok: true; app: Application }
@@ -46,6 +56,10 @@ function matches(app: Application, person: Person): boolean {
   return !!phone && app.phone === phone;
 }
 
+function sameGroup(a: string, b: string): boolean {
+  return normalizeJid(a) === normalizeJid(b);
+}
+
 export class Bot {
   private readonly deps: BotDeps;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -55,41 +69,66 @@ export class Bot {
    */
   private readonly inFlight = new Set<number>();
 
+  private readonly random: () => number;
+
   constructor(deps: BotDeps) {
     this.deps = deps;
     this.sleep = deps.sleep ?? realSleep;
+    this.random = deps.random ?? Math.random;
   }
 
-  private isOurGroup(groupJid: string): boolean {
-    return normalizeJid(groupJid) === normalizeJid(this.deps.config.GROUP_JID);
+  /** Is this group screened? Only enabled groups are; everything else is ignored. */
+  private isEnabled(groupJid: string): boolean {
+    return this.deps.settings.groups.isEnabled(groupJid);
+  }
+
+  /** A group's message, with {GROUP_NAME} and {FORM} filled in. */
+  groupText(groupJid: string, pickText: (t: GroupTexts) => string): string {
+    const group = this.deps.settings.groups.get(groupJid);
+    const texts = group?.texts ?? DEFAULT_TEXTS;
+    return renderText(pickText(texts), { groupName: group?.name ?? "our group", form: renderForm(this.deps.settings.groups.formFor(groupJid)) });
+  }
+
+  /** The approved / rejected / expired message for this application, if its group sends one. */
+  decisionMessage(app: Application, kind: DecisionMessageKind): string | undefined {
+    const texts = this.deps.settings.groups.get(app.groupJid)?.texts;
+    if (!texts || !texts[kind].on) return undefined;
+    return this.groupText(app.groupJid, (t) => t[kind].text);
+  }
+
+  private introSendTime(): string {
+    const delaySec = pick(this.deps.settings.timing().introDelaySec, this.random);
+    return new Date(this.deps.repo.now().getTime() + delaySec * 1000).toISOString();
   }
 
   // ── Join requests ────────────────────────────────────────────────────────
 
   async handleJoinRequest(event: JoinRequestEvent, source = "event"): Promise<void> {
     const { repo, logger } = this.deps;
-    if (!this.isOurGroup(event.groupJid)) return;
+    // Only enabled groups are screened. Everything about other groups is ignored.
+    if (!this.isEnabled(event.groupJid)) return;
 
     const phone = phoneFromPnJid(event.phoneJid) ?? (await this.deps.wa.phoneForJid(event.requesterJid));
-    const existing = repo.findOpenApplication([event.requesterJid, event.phoneJid], phone);
+    const personApps = repo.findOpenApplications([event.requesterJid, event.phoneJid], phone);
+    const here = personApps.find((a) => sameGroup(a.groupJid, event.groupJid));
 
     if (event.action === "created") {
-      if (existing) {
-        if (!existing.phone && phone) repo.updateApplication(existing.id, { phone });
-        logger.info({ applicationId: existing.id }, "join request for someone who already has an open application, ignoring");
+      if (here) {
+        if (!here.phone && phone) repo.updateApplication(here.id, { phone });
+        logger.info({ applicationId: here.id }, "join request for someone who already has an open application in this group, ignoring");
         return;
       }
-      const blacklisted = repo.findBlacklisted({ phone });
+      const blacklisted = repo.findBlacklisted({ phone, groupJid: event.groupJid });
       if (blacklisted) {
         const app = repo.createApplication({
-          groupJid: this.deps.config.GROUP_JID,
+          groupJid: event.groupJid,
           requesterJid: event.requesterJid,
           phone,
           state: "REJECTED",
           actor: "bot",
-          detail: `Blacklisted phone (${blacklisted.reason ?? "no reason given"}). Rejected without a message. Source: ${source}.`,
+          detail: `Blacklisted phone number. Rejected without a message. Source: ${source}.`,
         });
-        const result = await this.deps.wa.updateJoinRequest(this.deps.config.GROUP_JID, app.requesterJid, "reject").catch((err: unknown) => ({
+        const result = await this.deps.wa.updateJoinRequest(app.groupJid, app.requesterJid, "reject").catch((err: unknown) => ({
           ok: false as const,
           gone: false,
           error: err instanceof Error ? err.message : String(err),
@@ -99,19 +138,45 @@ export class Bot {
         return;
       }
       const app = repo.createApplication({
-        groupJid: this.deps.config.GROUP_JID,
+        groupJid: event.groupJid,
         requesterJid: event.requesterJid,
         phone,
         state: "WAITING_REPLY",
         actor: "bot",
         detail: `New join request. Source: ${source}.`,
       });
-      repo.enqueue({ kind: "intro", toJid: app.requesterJid, body: introMessage(this.deps.config.GROUP_NAME), applicationId: app.id });
-      repo.addEvent(app.id, "bot", "intro_queued", "Intro message queued");
-      logger.info({ applicationId: app.id, requester: app.requesterJid, hasPhone: !!phone }, "new application");
+      const sibling = personApps[0];
+      if (!sibling) {
+        repo.enqueue({
+          kind: "intro",
+          toJid: app.requesterJid,
+          body: this.groupText(app.groupJid, (t) => t.intro),
+          applicationId: app.id,
+          notBefore: this.introSendTime(),
+        });
+        repo.addEvent(app.id, "bot", "intro_queued", "Intro message queued");
+      } else {
+        // Same person, another group: it's one private chat, so no second form.
+        repo.enqueue({
+          kind: "also_received",
+          toJid: app.requesterJid,
+          body: this.groupText(app.groupJid, (t) => t.alsoReceived),
+          applicationId: app.id,
+          notBefore: this.introSendTime(),
+        });
+        repo.copyIncomingMessages(sibling.id, app.id);
+        repo.addEvent(app.id, "bot", "also_received_queued", `Also has Applicant #${sibling.id} open; their reply counts for both`);
+        if (sibling.state !== "WAITING_REPLY") {
+          this.settleFromConversation(app, `Already replied for Applicant #${sibling.id}`, sibling.repliedAt);
+        } else if (sibling.quietUntil) {
+          repo.updateApplication(app.id, { quietUntil: sibling.quietUntil, repliedAt: sibling.repliedAt });
+        }
+      }
+      logger.info({ applicationId: app.id, requester: app.requesterJid, hasPhone: !!phone, alsoHas: sibling?.id ?? null }, "new application");
       return;
     }
 
+    const existing = here;
     if (!existing || this.inFlight.has(existing.id)) return;
 
     if (event.action === "revoked") {
@@ -137,7 +202,7 @@ export class Bot {
     let list = members;
     if (!list) {
       try {
-        list = await this.deps.wa.listGroupMembers(this.deps.config.GROUP_JID);
+        list = await this.deps.wa.listGroupMembers(app.groupJid);
       } catch (err) {
         this.deps.logger.warn({ err }, "could not list group members");
         return "unchanged";
@@ -153,67 +218,147 @@ export class Bot {
       : "unchanged";
   }
 
-  // ── Private messages (replies) ───────────────────────────────────────────
+  // ── Private messages ─────────────────────────────────────────────────────
 
   /**
-   * A private text message. Only replies from people whose application is
-   * WAITING_REPLY are used; everything else is ignored.
+   * A private text message. If the sender has an open application, the text is
+   * saved to its conversation (and nothing else is ever saved).
+   * - WAITING_REPLY: the quiet period restarts. When it ends (see processQuiet),
+   *   the fields are read from the conversation and the applicant moves to review.
+   * - NEEDS_REVIEW / NEEDS_HUMAN: saved; empty fields are filled if the message has them.
    */
   async handleText(msg: IncomingText): Promise<void> {
-    const { repo, wa, config, logger } = this.deps;
+    const { repo, wa, config, settings } = this.deps;
     const own = wa.ownJids().map(normalizeJid);
     if (own.includes(normalizeJid(msg.fromJid))) return;
 
     const phone = phoneFromPnJid(msg.altJid) ?? phoneFromPnJid(msg.fromJid);
-    const app = repo.findOpenApplication([msg.fromJid, msg.altJid], phone);
-    if (!app || app.state !== "WAITING_REPLY" || this.inFlight.has(app.id)) return;
-    if (!app.phone && phone) repo.updateApplication(app.id, { phone });
+    // One private chat, so a message counts for all of this person's open applications.
+    const apps = repo.findOpenApplications([msg.fromJid, msg.altJid], phone);
+    if (apps.length === 0) return;
+    const stored = storableMessage(msg.text);
+    const quietUntil = new Date(repo.now().getTime() + pick(settings.timing().quietMin, this.random) * 60_000).toISOString();
 
-    const parsed = parseReply(msg.text, localYear(repo.now(), config.TZ));
-    // Keep valid fields from earlier replies, so people can fix just what was wrong.
-    const name = parsed.name ?? app.name;
-    const andrewId = parsed.andrewId ?? app.andrewId;
-    const gradYear = parsed.gradYear ?? app.gradYear;
-    const have: Record<Field, unknown> = { name, andrewId, gradYear };
-    const missing = FIELDS.filter((f) => have[f] === null || have[f] === undefined);
-    const fields = { name, andrewId, gradYear, rawReply: capRawReply(msg.text), repliedAt: repo.now().toISOString() };
+    for (const app of apps) {
+      if (!app.phone && phone) repo.updateApplication(app.id, { phone });
+      repo.addMessage(app.id, "in", stored);
 
-    const blacklisted = repo.findBlacklisted({ phone: phone ?? app.phone, andrewId });
-    if (blacklisted) {
+      if (app.state === "WAITING_REPLY") {
+        repo.updateApplication(app.id, { quietUntil, ...(app.repliedAt ? {} : { repliedAt: repo.now().toISOString() }) });
+        continue;
+      }
+
+      // Already in review: fill only fields that are still empty.
+      const reading = readForm(stored, settings.groups.formFor(app.groupJid), localYear(repo.now(), config.TZ));
+      const filled = Object.keys(reading.answers).filter((id) => app.answers[id] === undefined);
+      if (filled.length === 0) continue;
+      const answers = { ...app.answers };
+      const sources = { ...app.answerSources };
+      for (const id of filled) {
+        answers[id] = reading.answers[id] as Answer;
+        sources[id] = { from: "message", at: repo.now().toISOString() };
+      }
+      const fields = this.answerFields(app.groupJid, answers, sources);
+      if (await this.rejectIfBlacklisted(app, phone, fields.andrewId ?? null, fields)) continue;
       repo.updateApplication(app.id, fields);
-      const result = await this.decide(app.id, "reject", "REJECTED", {
-        actor: "bot",
-        action: "blacklisted",
-        detail: `Blacklisted ${blacklisted.kind === "phone" ? "phone" : "Andrew ID"} (${blacklisted.reason ?? "no reason given"}). Rejected without a message.`,
-      });
-      if (!result.ok) logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
-      return;
+      repo.addEvent(app.id, "bot", "fields_filled", `${filled.length} empty field(s) filled from a later message`);
     }
+  }
 
-    if (missing.length > 0 && app.reaskCount < MAX_REASKS) {
-      repo.updateApplication(app.id, { ...fields, reaskCount: app.reaskCount + 1 });
-      repo.enqueue({ kind: "reask", toJid: msg.fromJid, body: reaskMessage(describeFields(missing)), applicationId: app.id });
-      repo.addEvent(app.id, "bot", "reask", `Could not read: ${missing.join(", ")}. Re-ask ${app.reaskCount + 1} of ${MAX_REASKS} queued.`);
-      return;
+  /**
+   * Applicants whose quiet period ended: read their fields from the whole
+   * conversation, move them to Needs review, and send "received".
+   * Called every few seconds by a timer.
+   */
+  async processQuiet(): Promise<number> {
+    const { repo } = this.deps;
+    let moved = 0;
+    const receivedSent = new Map<string, number>(); // requester -> application that got "received"
+    for (const app of repo.listQuietDone()) {
+      if (this.inFlight.has(app.id)) continue;
+      const settled = await this.settleFromConversation(app, "Reply received", app.repliedAt);
+      if (!settled) continue;
+      // One "received" per person, even if several of their applications settle together.
+      const already = receivedSent.get(app.requesterJid);
+      if (already === undefined) {
+        repo.enqueue({ kind: "received", toJid: app.requesterJid, body: this.groupText(app.groupJid, (t) => t.received), applicationId: app.id });
+        receivedSent.set(app.requesterJid, app.id);
+      } else {
+        repo.addEvent(app.id, "bot", "received_shared", `"Received" was sent once, with Applicant #${already}`);
+      }
+      moved++;
     }
+    return moved;
+  }
 
-    const detail =
-      missing.length === 0
-        ? "Valid reply received"
-        : `Reply still incomplete after ${MAX_REASKS} re-asks (missing: ${missing.join(", ")}). Moved to review so a human can look.`;
-    repo.transition(app.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", detail, fields });
-    repo.enqueue({ kind: "received", toJid: msg.fromJid, body: RECEIVED_MESSAGE, applicationId: app.id });
-    logger.info({ applicationId: app.id, complete: missing.length === 0 }, "reply received");
+  /**
+   * Read the fields from the application's conversation with its group's form and
+   * move it to Needs review (or reject it if blacklisted). False if it was rejected.
+   */
+  private settleFromConversation(app: Application, why: string, repliedAt: string | null): boolean | Promise<boolean> {
+    const { repo, config, settings } = this.deps;
+    const texts = repo.listMessages(app.id).filter((m) => m.direction === "in").map((m) => m.text);
+    const form = settings.groups.formFor(app.groupJid);
+    const read = readConversation(texts, form, localYear(repo.now(), config.TZ));
+    const answers = { ...app.answers, ...read };
+    const sources: Record<string, AnswerSource> = { ...app.answerSources };
+    for (const id of Object.keys(read)) sources[id] = { from: "message", at: repo.now().toISOString() };
+    const fields = this.answerFields(app.groupJid, answers, sources);
+    const update = { ...fields, quietUntil: null, repliedAt: repliedAt ?? repo.now().toISOString() };
+    const blacklisted = repo.findBlacklisted({ phone: app.phone, andrewId: fields.andrewId ?? null, groupJid: app.groupJid });
+    if (blacklisted) return this.rejectIfBlacklisted(app, app.phone ?? undefined, fields.andrewId ?? null, update).then(() => false);
+    const found = Object.keys(read).length;
+    repo.transition(app.id, "NEEDS_REVIEW", {
+      actor: "bot",
+      action: "replied",
+      detail: `${why}: ${found} of ${form.length} field(s) read from the messages`,
+      fields: update,
+    });
+    this.deps.logger.info({ applicationId: app.id, fieldsRead: found }, "moved to review");
+    this.notifyAdmin(app.id);
+    return true;
+  }
+
+  /** Optional instant WhatsApp to the admin. Only the applicant's number, never their text. */
+  private notifyAdmin(applicationId: number): void {
+    const { settings, config, repo } = this.deps;
+    if (!settings.notifyAdminOnReview?.() || !config.ADMIN_PHONE) return;
+    const link = config.DASHBOARD_URL ? ` ${config.DASHBOARD_URL.replace(/\/$/, "")}/applications/${applicationId}` : "";
+    repo.enqueue({ kind: "alert", toJid: phoneToJid(config.ADMIN_PHONE), body: `Bawwab: Applicant #${applicationId} is waiting for review.${link}`, applicationId: null });
+  }
+
+  /** Answers plus the name / Andrew ID / year columns derived from them. */
+  private answerFields(groupJid: string, answers: Record<string, Answer>, sources: Record<string, AnswerSource>): ApplicationUpdate {
+    const p = primaryValues(answers, this.deps.settings.groups.formFor(groupJid));
+    return { answers, answerSources: sources, name: p.name, andrewId: p.andrewId, gradYear: p.gradYear };
+  }
+
+  /** Blacklisted phone or Andrew ID: save what we read, reject in WhatsApp, no message. */
+  private async rejectIfBlacklisted(
+    app: Application,
+    phone: string | undefined,
+    andrewId: string | null | undefined,
+    fields: ApplicationUpdate,
+  ): Promise<boolean> {
+    const blacklisted = this.deps.repo.findBlacklisted({ phone: phone ?? app.phone, andrewId, groupJid: app.groupJid });
+    if (!blacklisted) return false;
+    this.deps.repo.updateApplication(app.id, fields);
+    const result = await this.decide(app.id, "reject", "REJECTED", {
+      actor: "bot",
+      action: "blacklisted",
+      detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
+    });
+    if (!result.ok) this.deps.logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
+    return true;
   }
 
   // ── People added to the group ────────────────────────────────────────────
 
   async handleParticipantsAdded(event: ParticipantsAddedEvent): Promise<void> {
-    if (!this.isOurGroup(event.groupJid)) return;
     for (const p of event.participants) {
       const phone = phoneFromPnJid(p.altJid) ?? phoneFromPnJid(p.jid);
-      const app = this.deps.repo.findOpenApplication([p.jid, p.altJid], phone);
-      if (!app || this.inFlight.has(app.id)) continue;
+      const app = this.deps.repo.findOpenApplications([p.jid, p.altJid], phone).find((a) => sameGroup(a.groupJid, event.groupJid));
+      if (!app || !sameGroup(app.groupJid, event.groupJid) || !this.isEnabled(app.groupJid) || this.inFlight.has(app.id)) continue;
       this.safeTransition(app.id, "APPROVED", "whatsapp", "approved_in_whatsapp", "Joined the group (approved by an admin inside WhatsApp)");
     }
   }
@@ -225,7 +370,19 @@ export class Bot {
    * applications whose request is no longer pending (approved or handled in WhatsApp).
    */
   async reconcile(): Promise<ReconcileResult> {
-    const { repo, wa, config, logger } = this.deps;
+    const total: ReconcileResult = { created: 0, cancelled: 0, approved: 0 };
+    for (const group of this.deps.settings.groups.enabled()) {
+      const r = await this.reconcileGroup(group.jid);
+      total.created += r.created;
+      total.cancelled += r.cancelled;
+      total.approved += r.approved;
+    }
+    return total;
+  }
+
+  /** One enabled group: pick up missed requests, close applications whose request is gone. */
+  async reconcileGroup(group: string): Promise<ReconcileResult> {
+    const { repo, wa, logger } = this.deps;
     const result: ReconcileResult = { created: 0, cancelled: 0, approved: 0 };
     if (!wa.isConnected()) {
       logger.warn("reconcile skipped: WhatsApp is not connected");
@@ -234,27 +391,28 @@ export class Bot {
     let pending: Person[];
     let members: Person[];
     try {
-      pending = await wa.listJoinRequests(config.GROUP_JID);
-      members = await wa.listGroupMembers(config.GROUP_JID);
+      pending = await wa.listJoinRequests(group);
+      members = await wa.listGroupMembers(group);
     } catch (err) {
-      logger.error({ err }, "reconcile skipped: could not read the group from WhatsApp");
+      logger.error({ err, group }, "reconcile skipped: could not read the group from WhatsApp");
       return result;
     }
 
     for (const p of pending) {
       const phone = phoneFromPnJid(p.altJid) ?? phoneFromPnJid(p.jid);
-      if (repo.findOpenApplication([p.jid, p.altJid], phone)) continue;
-      await this.handleJoinRequest({ groupJid: config.GROUP_JID, requesterJid: p.jid, phoneJid: p.altJid, action: "created" }, "reconcile");
-      if (repo.findOpenApplication([p.jid, p.altJid], phone)) result.created++;
+      const has = () => repo.findOpenApplications([p.jid, p.altJid], phone).some((a) => sameGroup(a.groupJid, group));
+      if (has()) continue;
+      await this.handleJoinRequest({ groupJid: group, requesterJid: p.jid, phoneJid: p.altJid, action: "created" }, "reconcile");
+      if (has()) result.created++;
     }
 
     for (const app of repo.listOpenApplications()) {
-      if (pending.some((p) => matches(app, p))) continue;
+      if (!sameGroup(app.groupJid, group) || pending.some((p) => matches(app, p))) continue;
       const outcome = await this.settleHandledInWhatsApp(app.id, members);
       if (outcome === "approved") result.approved++;
       if (outcome === "cancelled") result.cancelled++;
     }
-    logger.info(result, "reconcile done");
+    logger.info({ group, ...result }, "reconcile done");
     return result;
   }
 
@@ -268,9 +426,9 @@ export class Bot {
     applicationId: number,
     decision: "approve" | "reject",
     target: State,
-    opts: { actor: Actor; action: string; detail?: string | null; note?: string | null },
+    opts: { actor: Actor; action: string; detail?: string | null; note?: string | null; message?: string | null },
   ): Promise<DecisionResult> {
-    const { repo, wa, config } = this.deps;
+    const { repo, wa } = this.deps;
     const app = repo.getApplication(applicationId);
     if (!app) return { ok: false, cancelled: false, error: "This application does not exist." };
     if (!TRANSITIONS[app.state].includes(target)) {
@@ -283,13 +441,19 @@ export class Bot {
     try {
       let result;
       try {
-        result = await wa.updateJoinRequest(config.GROUP_JID, app.requesterJid, decision);
+        result = await wa.updateJoinRequest(app.groupJid, app.requesterJid, decision);
       } catch (err) {
         result = { ok: false as const, gone: false, error: err instanceof Error ? err.message : String(err) };
       }
       const fields = opts.note ? { note: opts.note } : undefined;
       if (result.ok) {
         const updated = repo.transition(app.id, target, { actor: opts.actor, action: opts.action, detail: opts.detail ?? null, ...(fields ? { fields } : {}) });
+        // A message to the applicant about the decision, if the caller passed one.
+        const kind = target === "APPROVED" ? "approved" : target === "EXPIRED" ? "expired" : target === "REJECTED" ? "rejected" : undefined;
+        if (opts.message && kind) {
+          repo.enqueue({ kind, toJid: app.requesterJid, body: opts.message, applicationId: app.id });
+          repo.addEvent(app.id, opts.actor, "message_queued", `The ${kind} message was queued`);
+        }
         return { ok: true, app: updated };
       }
       if (result.gone) {

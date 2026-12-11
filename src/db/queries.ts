@@ -6,6 +6,29 @@ import type { DB } from "./connection.ts";
 
 export type Clock = () => Date;
 
+export type AnswerValue = string | number;
+/** Where an answer came from: a message from the applicant, or an edit on the dashboard. */
+export type AnswerSource = { from: "message"; at: string } | { from: "edit"; actor: "user" | "agent"; at: string };
+
+export interface StoredMessage {
+  id: number;
+  applicationId: number;
+  direction: "in" | "out";
+  text: string;
+  at: string;
+}
+
+export interface FieldEdit {
+  id: number;
+  applicationId: number;
+  fieldId: string;
+  fieldLabel: string;
+  oldValue: string | null;
+  newValue: string | null;
+  actor: "user" | "agent";
+  at: string;
+}
+
 export interface Application {
   id: number;
   groupJid: string;
@@ -24,6 +47,13 @@ export interface Application {
   rawReply: string | null;
   reaskCount: number;
   note: string | null;
+  /** Why the AI agent (or a user) marked it "Needs a human". */
+  humanReason: string | null;
+  /** Answers to the form fields, by field id. */
+  answers: Record<string, AnswerValue>;
+  answerSources: Record<string, AnswerSource>;
+  quietUntil: string | null;
+  reminderCount: number;
 }
 
 export interface AppEvent {
@@ -35,7 +65,18 @@ export interface AppEvent {
   detail: string | null;
 }
 
-export type OutboxKind = "intro" | "reminder" | "reask" | "received" | "summary";
+export type OutboxKind =
+  | "intro"
+  | "reminder"
+  | "reask"
+  | "received"
+  | "summary"
+  | "message"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "also_received"
+  | "alert";
 
 export interface OutboxMessage {
   id: number;
@@ -51,7 +92,7 @@ export interface OutboxMessage {
 
 /** Fields that can be changed without a state change. */
 export type ApplicationUpdate = Partial<
-  Pick<Application, "phone" | "introSentAt" | "reminderSentAt" | "repliedAt" | "name" | "andrewId" | "gradYear" | "rawReply" | "reaskCount" | "note">
+  Pick<Application, "phone" | "introSentAt" | "reminderSentAt" | "repliedAt" | "name" | "andrewId" | "gradYear" | "rawReply" | "reaskCount" | "note" | "humanReason" | "quietUntil" | "reminderCount" | "answers" | "answerSources">
 >;
 
 export class TransitionError extends Error {
@@ -69,7 +110,23 @@ const COLUMNS: Record<keyof ApplicationUpdate, string> = {
   rawReply: "raw_reply",
   reaskCount: "reask_count",
   note: "note",
+  humanReason: "human_reason",
+  quietUntil: "quiet_until",
+  reminderCount: "reminder_count",
+  answers: "answers",
+  answerSources: "answer_sources",
 };
+
+const JSON_COLUMNS = new Set(["answers", "answerSources"]);
+
+function parseJson<T>(v: unknown, fallback: T): T {
+  if (typeof v !== "string") return fallback;
+  try {
+    return JSON.parse(v) as T;
+  } catch {
+    return fallback;
+  }
+}
 
 /** Stands in for the WhatsApp ID after a retention wipe (the column can't be empty). */
 export const WIPED = "wiped";
@@ -97,6 +154,11 @@ function toApplication(r: Row): Application {
     rawReply: (r.raw_reply as string | null) ?? null,
     reaskCount: r.reask_count as number,
     note: (r.note as string | null) ?? null,
+    humanReason: (r.human_reason as string | null) ?? null,
+    answers: parseJson(r.answers, {}),
+    answerSources: parseJson(r.answer_sources, {}),
+    quietUntil: (r.quiet_until as string | null) ?? null,
+    reminderCount: (r.reminder_count as number | null) ?? 0,
   };
 }
 
@@ -132,6 +194,7 @@ function toBlacklist(r: Row): BlacklistEntry {
     value: r.value as string,
     reason: (r.reason as string | null) ?? null,
     createdAt: r.created_at as string,
+    groupJid: (r.group_jid as string | null) ?? null,
   };
 }
 
@@ -200,8 +263,87 @@ export class Repo {
     return (rows as Row[]).map(toApplication);
   }
 
+  /** All open applications of a person (one per group), matched on any of their JIDs or their phone. */
+  findOpenApplications(jids: readonly (string | null | undefined)[], phone?: string | null): Application[] {
+    const list = jids.filter((j): j is string => !!j);
+    if (list.length === 0 && !phone) return [];
+    const placeholders = list.map(() => "?").join(",") || "NULL";
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM applications
+           WHERE state IN (${OPEN_LIST}) AND (requester_jid IN (${placeholders}) OR (? IS NOT NULL AND phone = ?))
+           ORDER BY id`,
+        )
+        .all(...list, phone ?? null, phone ?? null) as Row[]
+    ).map(toApplication);
+  }
+
+  /** WAITING_REPLY applications whose quiet period after the last message has ended. */
+  listQuietDone(): Application[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM applications WHERE state = 'WAITING_REPLY' AND quiet_until IS NOT NULL AND quiet_until <= ? ORDER BY id")
+        .all(this.nowIso()) as Row[]
+    ).map(toApplication);
+  }
+
   listOpenApplications(): Application[] {
     return (this.db.prepare(`SELECT * FROM applications WHERE state IN (${OPEN_LIST}) ORDER BY id`).all() as Row[]).map(toApplication);
+  }
+
+  /** Other applications (any state) with this Andrew ID. */
+  othersWithAndrewId(andrewId: string, excludeId: number): { id: number; state: State }[] {
+    return this.db.prepare("SELECT id, state FROM applications WHERE andrew_id = ? AND id != ? ORDER BY id").all(andrewId, excludeId) as { id: number; state: State }[];
+  }
+
+  /** Other applications (any state) from this phone number. */
+  othersWithPhone(phone: string, excludeId: number): { id: number; state: State }[] {
+    return this.db.prepare("SELECT id, state FROM applications WHERE phone = ? AND id != ? ORDER BY id").all(phone, excludeId) as { id: number; state: State }[];
+  }
+
+  /**
+   * Applications in these states, optionally in one group, optionally matching a
+   * search on the name, Andrew ID or phone. Newest first.
+   */
+  searchApplications(opts: { states: readonly State[]; groupJid?: string | undefined; q?: string | undefined; limit?: number }): Application[] {
+    const where = [`state IN (${opts.states.map(() => "?").join(",")})`];
+    const params: unknown[] = [...opts.states];
+    if (opts.groupJid) {
+      where.push("group_jid = ?");
+      params.push(opts.groupJid);
+    }
+    const q = opts.q?.trim().toLowerCase();
+    if (q) {
+      const digits = q.replace(/[^0-9]/g, "");
+      where.push(`(LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(andrew_id) LIKE ? ESCAPE '\\'${digits.length >= 4 ? " OR phone LIKE ?" : ""})`);
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      params.push(like, like);
+      if (digits.length >= 4) params.push(`%${digits}%`);
+    }
+    params.push(opts.limit ?? 500);
+    return (this.db.prepare(`SELECT * FROM applications WHERE ${where.join(" AND ")} ORDER BY requested_at DESC, id DESC LIMIT ?`).all(...params) as Row[]).map(
+      toApplication,
+    );
+  }
+
+  /** Applications in one group, newest first (for the group filter). */
+  listApplicationsInGroup(groupJid: string, state?: State, limit = 500): Application[] {
+    const rows = state
+      ? this.db.prepare("SELECT * FROM applications WHERE group_jid = ? AND state = ? ORDER BY requested_at DESC, id DESC LIMIT ?").all(groupJid, state, limit)
+      : this.db.prepare("SELECT * FROM applications WHERE group_jid = ? ORDER BY requested_at DESC, id DESC LIMIT ?").all(groupJid, limit);
+    return (rows as Row[]).map(toApplication);
+  }
+
+  /** Open applications waiting on a decision, per group. */
+  waitingByGroup(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const r of this.db
+      .prepare("SELECT group_jid, COUNT(*) AS n FROM applications WHERE state IN ('NEEDS_REVIEW','NEEDS_HUMAN') GROUP BY group_jid")
+      .all() as { group_jid: string; n: number }[]) {
+      out[r.group_jid] = r.n;
+    }
+    return out;
   }
 
   countByState(): Record<State, number> {
@@ -220,7 +362,11 @@ export class Repo {
     const keys = (Object.keys(fields) as (keyof ApplicationUpdate)[]).filter((k) => fields[k] !== undefined);
     if (keys.length === 0) return;
     const sets = keys.map((k) => `${COLUMNS[k]} = ?`).join(", ");
-    this.db.prepare(`UPDATE applications SET ${sets} WHERE id = ?`).run(...keys.map((k) => fields[k] ?? null), id);
+    const values = keys.map((k) => {
+      const v = fields[k];
+      return JSON_COLUMNS.has(k) ? JSON.stringify(v ?? {}) : (v ?? null);
+    });
+    this.db.prepare(`UPDATE applications SET ${sets} WHERE id = ?`).run(...values, id);
   }
 
   /**
@@ -252,8 +398,8 @@ export class Repo {
 
   /**
    * Retention: for closed applications (rejected, expired, cancelled) decided before the cutoff,
-   * remove everything personal: name, Andrew ID, year, raw reply, phone, WhatsApp ID and note,
-   * plus the free-text details of their events (which can hold notes or phone numbers).
+   * remove everything personal: name, Andrew ID, year, answers, raw reply, phone, WhatsApp ID,
+   * note, the conversation, field edits, and the free-text details of their events.
    * The row keeps its state and dates for counts. The blacklist keeps its own copy.
    * Returns how many applications were wiped.
    */
@@ -269,12 +415,17 @@ export class Repo {
       ).map((r) => r.id);
       const wipeApp = this.db.prepare(
         `UPDATE applications SET name = NULL, andrew_id = NULL, grad_year = NULL, raw_reply = NULL,
-           phone = NULL, requester_jid = ?, note = NULL WHERE id = ?`,
+           phone = NULL, requester_jid = ?, note = NULL, human_reason = NULL,
+           answers = NULL, answer_sources = NULL WHERE id = ?`,
       );
       const wipeEvents = this.db.prepare("UPDATE events SET detail = NULL WHERE application_id = ?");
+      const wipeMessages = this.db.prepare("DELETE FROM messages WHERE application_id = ?");
+      const wipeEdits = this.db.prepare("DELETE FROM field_edits WHERE application_id = ?");
       for (const id of ids) {
         wipeApp.run(WIPED, id);
         wipeEvents.run(id);
+        wipeMessages.run(id);
+        wipeEdits.run(id);
       }
       return ids.length;
     })();
@@ -304,10 +455,11 @@ export class Repo {
   }
 
   /** Add an entry (value must already be normalized). Returns false if it was already there. */
-  addBlacklist(kind: BlacklistKind, value: string, reason: string | null): boolean {
+  /** groupJid null = every group. One entry per value: an existing value is left as it is. */
+  addBlacklist(kind: BlacklistKind, value: string, reason: string | null, groupJid: string | null = null): boolean {
     const result = this.db
-      .prepare("INSERT INTO blacklist (kind, value, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (kind, value) DO NOTHING")
-      .run(kind, value, reason, this.nowIso());
+      .prepare("INSERT INTO blacklist (kind, value, reason, created_at, group_jid) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, value) DO NOTHING")
+      .run(kind, value, reason, this.nowIso(), groupJid);
     return result.changes === 1;
   }
 
@@ -315,25 +467,34 @@ export class Repo {
     return this.db.prepare("DELETE FROM blacklist WHERE id = ?").run(id).changes === 1;
   }
 
-  findBlacklisted(who: { phone?: string | null | undefined; andrewId?: string | null | undefined }): BlacklistEntry | undefined {
+  findBlacklisted(who: {
+    phone?: string | null | undefined;
+    andrewId?: string | null | undefined;
+    groupJid?: string | null | undefined;
+  }): BlacklistEntry | undefined {
     return findMatch(this.listBlacklist(), who);
   }
 
   // ── Outbox ───────────────────────────────────────────────────────────────
 
-  enqueue(msg: { kind: OutboxKind; toJid: string; body: string; applicationId: number | null }): number {
+  enqueue(msg: { kind: OutboxKind; toJid: string; body: string; applicationId: number | null; notBefore?: string | null }): number {
     const result = this.db
-      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(msg.kind, msg.toJid, msg.body, msg.applicationId, this.nowIso());
+      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(msg.kind, msg.toJid, msg.body, msg.applicationId, this.nowIso(), msg.notBefore ?? null);
     return Number(result.lastInsertRowid);
   }
 
-  /** Oldest message not yet sent that hasn't failed too often. */
+  /** Oldest message ready to send (not before its time) that hasn't failed too often. */
   nextUnsent(maxAttempts: number): OutboxMessage | undefined {
-    const row = this.db.prepare("SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < ? ORDER BY id LIMIT 1").get(maxAttempts) as
-      | Row
-      | undefined;
+    const row = this.db
+      .prepare("SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?) ORDER BY id LIMIT 1")
+      .get(maxAttempts, this.nowIso()) as Row | undefined;
     return row ? toOutbox(row) : undefined;
+  }
+
+  /** When the last message was sent, if ever. */
+  lastSentAt(): string | undefined {
+    return (this.db.prepare("SELECT MAX(sent_at) AS t FROM outbox").get() as { t: string | null }).t ?? undefined;
   }
 
   getOutbox(id: number): OutboxMessage | undefined {
@@ -367,6 +528,91 @@ export class Repo {
 
   hasUnsent(applicationId: number, kind: OutboxKind): boolean {
     return !!this.db.prepare("SELECT 1 FROM outbox WHERE application_id = ? AND kind = ? AND sent_at IS NULL").get(applicationId, kind);
+  }
+
+  // ── Conversation ─────────────────────────────────────────────────────────
+
+  addMessage(applicationId: number, direction: "in" | "out", text: string): void {
+    this.db.prepare("INSERT INTO messages (application_id, direction, text, at) VALUES (?, ?, ?, ?)").run(applicationId, direction, text, this.nowIso());
+  }
+
+  /** Copy one application's incoming messages to another (same person, another group). */
+  copyIncomingMessages(fromId: number, toId: number): void {
+    this.db
+      .prepare("INSERT INTO messages (application_id, direction, text, at) SELECT ?, 'in', text, at FROM messages WHERE application_id = ? AND direction = 'in' ORDER BY at, id")
+      .run(toId, fromId);
+  }
+
+  listMessages(applicationId: number): StoredMessage[] {
+    return (this.db.prepare("SELECT * FROM messages WHERE application_id = ? ORDER BY at, id").all(applicationId) as Row[]).map((r) => ({
+      id: r.id as number,
+      applicationId: r.application_id as number,
+      direction: r.direction as "in" | "out",
+      text: r.text as string,
+      at: r.at as string,
+    }));
+  }
+
+  addFieldEdit(e: Omit<FieldEdit, "id" | "at">): void {
+    this.db
+      .prepare("INSERT INTO field_edits (application_id, field_id, field_label, old_value, new_value, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(e.applicationId, e.fieldId, e.fieldLabel, e.oldValue, e.newValue, e.actor, this.nowIso());
+  }
+
+  listFieldEdits(applicationId: number): FieldEdit[] {
+    return (this.db.prepare("SELECT * FROM field_edits WHERE application_id = ? ORDER BY id").all(applicationId) as Row[]).map((r) => ({
+      id: r.id as number,
+      applicationId: r.application_id as number,
+      fieldId: r.field_id as string,
+      fieldLabel: r.field_label as string,
+      oldValue: (r.old_value as string | null) ?? null,
+      newValue: (r.new_value as string | null) ?? null,
+      actor: r.actor as "user" | "agent",
+      at: r.at as string,
+    }));
+  }
+
+  // ── Sessions (dashboard logins) ──────────────────────────────────────────
+
+  createSession(tokenHash: string, role: "user" | "agent", expiresAt: string): void {
+    this.db.prepare("INSERT INTO sessions (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash, role, this.nowIso(), expiresAt);
+  }
+
+  /** The role of a valid (not expired) session, or undefined. */
+  findSession(tokenHash: string): "user" | "agent" | undefined {
+    const row = this.db.prepare("SELECT role FROM sessions WHERE token_hash = ? AND expires_at > ?").get(tokenHash, this.nowIso()) as
+      | { role: "user" | "agent" }
+      | undefined;
+    return row?.role;
+  }
+
+  deleteSession(tokenHash: string): void {
+    this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  deleteExpiredSessions(): number {
+    return this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(this.nowIso()).changes;
+  }
+
+  // ── Imports waiting for confirmation ─────────────────────────────────────
+
+  addPendingImport(kind: "blacklist" | "settings", payload: unknown): number {
+    this.db.prepare("DELETE FROM pending_imports WHERE created_at < ?").run(new Date(this.now().getTime() - 86_400_000).toISOString());
+    return Number(
+      this.db.prepare("INSERT INTO pending_imports (kind, payload, created_at) VALUES (?, ?, ?)").run(kind, JSON.stringify(payload), this.nowIso()).lastInsertRowid,
+    );
+  }
+
+  takePendingImport(id: number): { kind: "blacklist" | "settings"; payload: unknown } | undefined {
+    const row = this.db.prepare("SELECT kind, payload FROM pending_imports WHERE id = ?").get(id) as { kind: "blacklist" | "settings"; payload: string } | undefined;
+    if (!row) return undefined;
+    this.db.prepare("DELETE FROM pending_imports WHERE id = ?").run(id);
+    return { kind: row.kind, payload: JSON.parse(row.payload) };
+  }
+
+  /** Decided applications, for the decisions export. */
+  listDecided(): Application[] {
+    return (this.db.prepare("SELECT * FROM applications WHERE decided_at IS NOT NULL ORDER BY decided_at, id").all() as Row[]).map(toApplication);
   }
 
   // ── Meta ─────────────────────────────────────────────────────────────────

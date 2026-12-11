@@ -1,8 +1,9 @@
-// Sends queued messages one at a time, with a random pause before each, and
-// at most MAX_MESSAGES_PER_DAY per day (local day in the display time zone).
+// Sends queued messages one at a time, with a random gap since the previous
+// message (a fresh value each time), and at most the daily cap per day (local day).
 // Messages are stored in the outbox table first, so a restart loses nothing,
 // and sent_at is set right after a successful send, so nothing is sent twice.
 import type { Config } from "../config.ts";
+import { pick, type Timing } from "../core/timing.ts";
 import { localDate, startOfLocalDay } from "../core/time.ts";
 import type { Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
@@ -17,13 +18,22 @@ export function pickDelayMs(minSec: number, maxSec: number, random: () => number
   return Math.round((minSec + (maxSec - minSec) * random()) * 1000);
 }
 
+/** Messages sent today, counted from local midnight in the display time zone. */
+export function sentTodayCount(repo: Repo, tz: string): number {
+  return repo.countSentSince(startOfLocalDay(localDate(repo.now(), tz), tz).toISOString());
+}
+
 // Messages that only make sense while the applicant still owes us a reply.
 const NEEDS_WAITING_REPLY = new Set(["intro", "reminder", "reask"]);
+// Messages to an applicant: saved to their conversation once sent.
+const CONVERSATION_KINDS = new Set(["intro", "reminder", "reask", "received", "message", "approved", "rejected", "expired", "also_received"]);
 
 export interface OutboxDeps {
   repo: Repo;
   wa: WhatsApp;
-  config: Pick<Config, "MAX_MESSAGES_PER_DAY" | "SEND_DELAY_MIN_SEC" | "SEND_DELAY_MAX_SEC" | "TZ">;
+  config: Pick<Config, "TZ">;
+  /** Timing settings (gap, daily cap), read before every send. */
+  settings: { timing(): Timing; dailyCap?(): number };
   logger: Logger;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
@@ -48,21 +58,25 @@ export class OutboxWorker {
 
   /** Sent today, counted from local midnight. */
   sentToday(): number {
-    const { repo, config } = this.deps;
-    return repo.countSentSince(startOfLocalDay(localDate(repo.now(), config.TZ), config.TZ).toISOString());
+    return sentTodayCount(this.deps.repo, this.deps.config.TZ);
   }
 
   /** Do one step: wait the random delay, then send the oldest queued message (if allowed). */
   async step(): Promise<OutboxStep> {
-    const { repo, wa, config, logger } = this.deps;
+    const { repo, wa, config, settings, logger } = this.deps;
     if (!repo.nextUnsent(MAX_SEND_ATTEMPTS)) return "idle";
-    if (this.sentToday() >= config.MAX_MESSAGES_PER_DAY) {
+    const cap = settings.dailyCap?.() ?? settings.timing().maxPerDay;
+    if (this.sentToday() >= cap) {
       repo.setMeta("cap_hit_on", localDate(repo.now(), config.TZ));
       return "capped";
     }
     if (!wa.isConnected()) return "offline";
 
-    await this.sleep(pickDelayMs(config.SEND_DELAY_MIN_SEC, config.SEND_DELAY_MAX_SEC, this.deps.random));
+    // Keep a random gap since the last message we sent.
+    const gapMs = pick(settings.timing().gapSec, this.deps.random) * 1000;
+    const last = repo.lastSentAt();
+    const waitMs = last ? Math.max(0, gapMs - (repo.now().getTime() - new Date(last).getTime())) : 0;
+    if (waitMs > 0) await this.sleep(waitMs);
     if (this.stopped) return "idle"; // stop() was called during the pause
 
     // Look again: things may have changed during the pause.
@@ -92,8 +106,12 @@ export class OutboxWorker {
     repo.markSent(msg.id);
     if (msg.applicationId !== null) {
       const now = repo.now().toISOString();
-      if (msg.kind === "intro") repo.updateApplication(msg.applicationId, { introSentAt: now });
-      if (msg.kind === "reminder") repo.updateApplication(msg.applicationId, { reminderSentAt: now });
+      if (msg.kind === "intro" || msg.kind === "also_received") repo.updateApplication(msg.applicationId, { introSentAt: now });
+      if (msg.kind === "reminder") {
+        const app = repo.getApplication(msg.applicationId);
+        repo.updateApplication(msg.applicationId, { reminderSentAt: now, reminderCount: (app?.reminderCount ?? 0) + 1 });
+      }
+      if (CONVERSATION_KINDS.has(msg.kind)) repo.addMessage(msg.applicationId, "out", msg.body);
       repo.addEvent(msg.applicationId, "bot", "message_sent", `${msg.kind} message sent`);
     }
     logger.info({ outboxId: msg.id, kind: msg.kind }, "message sent");

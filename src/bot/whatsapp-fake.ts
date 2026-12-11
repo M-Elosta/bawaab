@@ -1,5 +1,5 @@
 // A pretend WhatsApp for tests and the review demo. Never touches the network.
-import type { GroupInfo, Person, RequestActionResult, WhatsApp } from "./whatsapp.ts";
+import type { GroupInfo, LinkStatus, Person, RequestActionResult, WhatsApp } from "./whatsapp.ts";
 import { normalizeJid, phoneFromPnJid } from "./whatsapp.ts";
 
 export class FakeWhatsApp implements WhatsApp {
@@ -18,9 +18,37 @@ export class FakeWhatsApp implements WhatsApp {
   /** Make the next sendText calls throw this message. */
   failSends = 0;
   own = ["97400000000@s.whatsapp.net"];
+  /** Set to change what linkStatus() reports when not connected. */
+  status: LinkStatus = { state: "waiting_for_link", since: "2026-12-01T00:00:00.000Z", qr: "2@fake-qr-for-tests" };
+  pairingRequests: string[] = [];
+  unlinkCalls = 0;
+  reconnectCalls = 0;
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  linkStatus(): LinkStatus {
+    return this.connected ? { state: "connected", since: this.status.since } : { ...this.status };
+  }
+
+  async requestPairingCode(phoneDigits: string): Promise<string> {
+    if (this.connected || this.status.state !== "waiting_for_link") throw new Error("not waiting for a link");
+    this.pairingRequests.push(phoneDigits);
+    this.status = { ...this.status, pairingCode: "ABCD1234" };
+    return "ABCD1234";
+  }
+
+  async unlink(): Promise<void> {
+    this.unlinkCalls++;
+    this.connected = false;
+    this.own = [];
+    this.status = { state: "waiting_for_link", since: this.status.since, qr: "2@fresh-fake-qr" };
+  }
+
+  async reconnect(): Promise<void> {
+    this.reconnectCalls++;
+    this.connected = true;
   }
 
   async sendText(toJid: string, text: string): Promise<void> {

@@ -25,14 +25,18 @@ export interface BlacklistEntry {
   value: string;
   reason: string | null;
   createdAt: string;
+  /** null = applies to every group. */
+  groupJid: string | null;
 }
 
-/** The first entry matching the phone or the Andrew ID, if any. */
+/** The first entry matching the phone or the Andrew ID (for this group, or every group), if any. */
 export function findMatch(
   entries: readonly BlacklistEntry[],
-  who: { phone?: string | null | undefined; andrewId?: string | null | undefined },
+  who: { phone?: string | null | undefined; andrewId?: string | null | undefined; groupJid?: string | null | undefined },
 ): BlacklistEntry | undefined {
   return entries.find(
-    (e) => (e.kind === "phone" && !!who.phone && e.value === who.phone) || (e.kind === "andrew_id" && !!who.andrewId && e.value === who.andrewId),
+    (e) =>
+      (e.groupJid === null || !who.groupJid || e.groupJid === who.groupJid) &&
+      ((e.kind === "phone" && !!who.phone && e.value === who.phone) || (e.kind === "andrew_id" && !!who.andrewId && e.value === who.andrewId)),
   );
 }
