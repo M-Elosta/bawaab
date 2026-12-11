@@ -161,6 +161,7 @@ npm run dev             # bot + dashboard, restarts on file changes
 npm run list-groups
 npm run log-events      # print every raw WhatsApp event (secrets hidden)
 npm run daily-now
+npm run review-demo     # dashboard with fake applicants and a fake WhatsApp
 ```
 
 Code map: `src/core/` is pure logic (state machine, parser, deadlines, blacklist, time), `src/bot/` talks to WhatsApp (Baileys is only in `whatsapp-baileys.ts`), `src/db/` is SQLite and migrations, `src/scheduler/` is the Fajr job, `src/web/` is the dashboard.

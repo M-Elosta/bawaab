@@ -35,5 +35,6 @@ Use Node 24 or newer. Node runs the `.ts` files directly (type stripping), so th
 - `npm run list-groups`: print the bot's groups and their JIDs (stop the bot first: two programs on one login kick each other out)
 - `npm run daily-now`: ask the running bot to run the daily Fajr job now (it checks once a minute), then print the result
 - `npm run log-events`: print every raw Baileys event (secrets hidden), to see what WhatsApp sends. Stop the bot first.
+- `npm run review-demo -- --name "Real Name" --andrew-id realid --year 2027`: dashboard with 5 fake applicants and a fake WhatsApp on 127.0.0.1:8081 (Milestone 8 dry run)
 - `docker compose up -d` / `docker compose logs -f` / `docker compose exec bawwab npm run daily-now`: run in Docker (see README)
 - `LOG_LEVEL=debug`: more logs (env var, default `info`)
