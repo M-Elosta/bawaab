@@ -32,3 +32,5 @@ Use Node 24 or newer. Node runs the `.ts` files directly (type stripping), so th
 - `npm start`: run the app once, no watching
 - `npm test`: run the unit tests (vitest)
 - `npm run typecheck`: check types with `tsc` (no output files)
+- `npm run list-groups`: print the bot's groups and their JIDs (stop the bot first: two programs on one login kick each other out)
+- `LOG_LEVEL=debug`: more logs (env var, default `info`)
