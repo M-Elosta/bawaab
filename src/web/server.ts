@@ -8,7 +8,8 @@ import { MAX_SEND_ATTEMPTS, sentTodayCount } from "../bot/outbox.ts";
 import { phoneFromPnJid, type GroupInfo, type WhatsApp } from "../bot/whatsapp.ts";
 import { maskPhone, type Config } from "../config.ts";
 import { normalizePhone } from "../core/blacklist.ts";
-import { formatLocal, localDate, nextDate } from "../core/time.ts";
+import { formatClock, formatLocal, localDate, nextDate } from "../core/time.ts";
+import { historyLines } from "../core/history.ts";
 import { fajrTime, nextDailyRun } from "../scheduler/fajr.ts";
 import type { Settings } from "../settings.ts";
 import { isBlacklistKind, normalizeBlacklistValue } from "../core/blacklist.ts";
@@ -30,6 +31,7 @@ import {
   BLACKLIST_FORMAT,
   parseImportFile,
   SETTINGS_FORMAT,
+  SETTINGS_VERSION,
   type ImportedBlacklistEntry,
   type ImportedSettings,
 } from "../core/importing.ts";
@@ -38,20 +40,25 @@ import { nearBlacklist, reviewWarnings } from "../core/checks.ts";
 import { randomBytes } from "node:crypto";
 import { WIPED } from "../db/queries.ts";
 import { normalizeEditedAnswer, primaryValues, validateFormFields } from "../core/form.ts";
-import { validateTiming } from "../core/timing.ts";
-import { parseStoredTexts, validateTexts } from "../core/texts.ts";
+import { advancedTimingChanged, validateTiming } from "../core/timing.ts";
+import { formatDeadline, parseStoredTexts, validateTexts } from "../core/texts.ts";
+import { cannotSwitchOn, filterGroups, groupLabels } from "../core/grouplist.ts";
 import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
 import {
+  agentPage,
+  alertsPage,
   groupSettingsPage,
+  groupsSettingsPage,
   pairCodePage,
   pairFormPage,
-  settingsPage,
   statusPage,
+  timingPage,
   whatsappConfirmPage,
   whatsappPage,
   type GroupHealth,
+  type GroupListRow,
   type GroupRow,
   type WhatsAppAction,
 } from "./views-admin.ts";
@@ -298,7 +305,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         {
           app: application,
           groupName: groupName(application.groupJid),
-          events: repo.listEvents(id),
+          history: historyLines(repo.listEvents(id), repo.pendingForApplication(id, MAX_SEND_ATTEMPTS), (iso) => formatClock(iso, config.TZ)),
           messages: repo.listMessages(id),
           fields: settings.groups.formFor(application.groupJid),
           edits: repo.listFieldEdits(id),
@@ -387,6 +394,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const id = parseId(c.req.param("id"));
     const application = id === undefined ? undefined : repo.getApplication(id);
     if (id === undefined || !application) return c.notFound();
+    if (!isOpen(application.state)) return showApplication(c, id, { error: "This application is closed, so its fields can't be changed. Nothing was saved." }, 409);
     const body = await c.req.parseBody();
     const role = c.get("role");
     const fieldsList = settings.groups.formFor(application.groupJid);
@@ -643,70 +651,94 @@ export function createApp(deps: WebDeps): Hono<Env> {
   });
 
   /** Every group the bot is in (from WhatsApp), plus groups set up before that it has left. */
-  const settingsRows = async (force = false): Promise<{ rows: GroupRow[]; error?: string }> => {
+  const settingsRows = async (force = false): Promise<{ rows: GroupListRow[]; error?: string }> => {
     const { groups, error } = await loadGroups(force);
     const configured = settings.groups.list();
-    const rows: GroupRow[] = (groups ?? []).map((g) => {
+    const base: GroupRow[] = (groups ?? []).map((g) => {
       const conf = configured.find((x) => x.jid === g.jid);
       return { jid: g.jid, whatsappName: g.name, info: g, enabled: !!conf?.enabled, name: conf?.name };
     });
-    for (const conf of configured) if (!rows.some((r) => r.jid === conf.jid)) rows.push({ jid: conf.jid, whatsappName: undefined, enabled: conf.enabled, name: conf.name });
+    for (const conf of configured) if (!base.some((r) => r.jid === conf.jid)) base.push({ jid: conf.jid, whatsappName: undefined, enabled: conf.enabled, name: conf.name });
+    const labels = groupLabels(base.map((r) => ({ jid: r.jid, name: r.whatsappName ?? r.name })));
+    const connected = !!groups;
+    const rows = base.map((r) => ({ ...r, label: labels.get(r.jid) ?? r.jid, cannotSwitchOn: cannotSwitchOn({ connected, info: r.info }) }));
     return { rows, ...(error ? { error } : {}) };
   };
 
-  const showSettings = async (c: Context<Env>, extra: { notice?: string; error?: string } = {}, status: 200 | 400 = 200, force = false) => {
+  const doneNotice = (c: Context<Env>) => {
+    const done = c.req.query("done");
+    return done && DONE_MESSAGES[done] ? { notice: DONE_MESSAGES[done] } : {};
+  };
+
+  const showGroups = async (
+    c: Context<Env>,
+    search: { q: string; adminOnly: boolean; searched: boolean },
+    extra: { notice?: string; error?: string } = {},
+    status: 200 | 400 = 200,
+    force = false,
+  ) => {
     const { rows, error } = await settingsRows(force);
+    const others = rows.filter((r) => !r.enabled);
     return c.html(
-      settingsPage(ctx(c), {
-        rows,
+      groupsSettingsPage(ctx(c), {
+        screened: rows.filter((r) => r.enabled),
+        otherCount: others.length,
+        results: search.searched ? filterGroups(others.map((r) => ({ ...r, botIsAdmin: r.info?.botIsAdmin })), search) : undefined,
+        search: { q: search.q, adminOnly: search.adminOnly },
         groupsError: error,
-        agentMayReject: perms().agentMayReject,
-        timing: settings.timing(),
-        alertUrl: settings.alertUrl(),
-        notifyAdminOnReview: settings.notifyAdminOnReview(),
-        warmup: { enabled: settings.warmupEnabled(), day: settings.warmupDay(), cap: settings.dailyCap() },
         ...extra,
       }),
       status,
     );
   };
 
-  app.get("/settings", async (c) => {
-    const done = c.req.query("done");
-    return showSettings(c, done && DONE_MESSAGES[done] ? { notice: DONE_MESSAGES[done] } : {}, 200, c.req.query("refresh") === "1");
-  });
+  const searchFrom = (get: (k: string) => unknown) => {
+    const q = str(get("q"), 100);
+    const adminOnly = get("admin") === "1";
+    return { q, adminOnly, searched: get("search") === "1" || !!q || adminOnly };
+  };
+
+  app.get("/settings", (c) => showGroups(c, searchFrom((k) => c.req.query(k)), doneNotice(c), 200, c.req.query("refresh") === "1"));
 
   // Switch screening on or off for one group. Easy to undo, so no confirm page.
   app.post("/settings/groups/toggle", async (c) => {
     const body = await c.req.parseBody();
+    const search = searchFrom((k) => body[k]);
     const jid = str(body.jid, 100);
     const on = body.enable === "1";
-    const { rows } = await settingsRows();
+    // Switching on: ask WhatsApp again, in case admin or approval changed in the last minute.
+    const { rows } = await settingsRows(on);
     const row = rows.find((r) => r.jid === jid);
-    if (!row) return showSettings(c, { error: "That group is not in the list." }, 400);
-    settings.groups.save(jid, { enabled: on, ...(row.name ? {} : { name: row.whatsappName ?? "our group" }) });
+    if (!row) return showGroups(c, search, { error: "That group is not in the list." }, 400);
+    if (on && row.cannotSwitchOn) return showGroups(c, search, { error: `Screening was not switched on for ${row.label}: ${row.cannotSwitchOn}.` }, 400);
+    settings.groups.save(jid, { enabled: on, ...(row.name ? {} : { name: row.whatsappName || "our group" }) });
     const open = repo.listOpenApplications().filter((a) => a.groupJid === jid).length;
-    repo.addEvent(null, "user", "settings_changed", `Screening ${on ? "on" : "off"} for ${row.whatsappName ?? jid}`);
+    repo.addEvent(null, "user", "settings_changed", `Screening ${on ? "on" : "off"} for ${row.label}`);
     logger.info({ group: jid, enabled: on }, "group screening changed");
     const notice = on
-      ? `Screening is on for ${row.whatsappName ?? row.name ?? jid}.`
-      : `Screening is off for ${row.whatsappName ?? row.name ?? jid}. Its join requests are now ignored.${open ? ` ${open} open application(s) stay; you can still decide them.` : ""}`;
-    return showSettings(c, { notice });
+      ? `Screening is on for ${row.label}.`
+      : `Screening is off for ${row.label}. Its join requests are now ignored.${open ? ` ${open} open application(s) stay; you can still decide them.` : ""}`;
+    return showGroups(c, search, { notice });
   });
 
   const groupForEditing = async (jid: string) => {
     const { rows } = await settingsRows();
     const row = rows.find((r) => r.jid === jid);
     if (!row) return undefined;
-    const conf = settings.groups.get(jid) ?? { jid, enabled: false, name: row.whatsappName ?? "our group", form: settings.groups.formFor(jid), texts: parseStoredTexts(null) };
-    return { row, conf };
+    const conf = settings.groups.get(jid) ?? {
+      jid,
+      enabled: false,
+      name: row.whatsappName || "our group",
+      form: settings.groups.formFor(jid),
+      texts: parseStoredTexts(null),
+    };
+    return { row, label: row.label, conf, deadline: formatDeadline(settings.timing().replyDeadlineHours) };
   };
 
   app.get("/settings/groups/:jid", async (c) => {
     const found = await groupForEditing(c.req.param("jid"));
     if (!found) return c.notFound();
-    const done = c.req.query("done");
-    return c.html(groupSettingsPage(ctx(c), { ...found, notice: done ? DONE_MESSAGES[done] : undefined }));
+    return c.html(groupSettingsPage(ctx(c), { ...found, ...doneNotice(c) }));
   });
 
   app.post("/settings/groups/:jid", async (c) => {
@@ -728,7 +760,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     });
     if (!result.ok) return c.html(groupSettingsPage(ctx(c), { ...found, error: `Not saved. ${result.error}` }), 400);
     settings.groups.save(jid, { name, texts: result.texts, ...(settings.groups.get(jid) ? {} : { form: found.conf.form }) });
-    repo.addEvent(null, "user", "settings_changed", `Messages changed for ${found.row.whatsappName ?? jid}`);
+    repo.addEvent(null, "user", "settings_changed", `Messages changed for ${found.label}`);
     return c.redirect(`/settings/groups/${encodeURIComponent(jid)}?done=texts`, 303);
   });
 
@@ -743,20 +775,43 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const result = validateFormFields(rows);
     if (!result.ok) return c.html(groupSettingsPage(ctx(c), { ...found, error: `Form fields not saved. ${result.error}` }), 400);
     settings.groups.save(jid, { form: result.fields, ...(settings.groups.get(jid) ? {} : { name: found.conf.name }) });
-    repo.addEvent(null, "user", "settings_changed", `Form fields for ${found.row.whatsappName ?? jid}: ${result.fields.map((f) => f.label).join(", ")}`);
+    repo.addEvent(null, "user", "settings_changed", `Form fields for ${found.label}: ${result.fields.map((f) => f.label).join(", ")}`);
     return c.redirect(`/settings/groups/${encodeURIComponent(jid)}?done=form`, 303);
   });
+
+  const showTiming = (c: Context<Env>, extra: { notice?: string; error?: string } = {}, status: 200 | 400 = 200) => {
+    const timing = settings.timing();
+    return c.html(
+      timingPage(ctx(c), {
+        timing,
+        advancedChanged: advancedTimingChanged(timing, settings.defaultTiming()) || !settings.warmupEnabled(),
+        warmup: { enabled: settings.warmupEnabled(), day: settings.warmupDay(), cap: settings.dailyCap() },
+        ...extra,
+      }),
+      status,
+    );
+  };
+
+  app.get("/settings/timing", (c) => showTiming(c, doneNotice(c)));
 
   app.post("/settings/timing", async (c) => {
     const body = await c.req.parseBody();
     const flat: Record<string, string> = {};
     for (const [k, v] of Object.entries(body)) if (typeof v === "string") flat[k] = v;
     const result = validateTiming(flat);
-    if (!result.ok) return showSettings(c, { error: `Timing not saved. ${result.errors.join(" ")}` }, 400);
+    if (!result.ok) return showTiming(c, { error: `Timing not saved. ${result.errors.join(" ")}` }, 400);
     settings.setTiming(result.timing);
-    repo.addEvent(null, "user", "settings_changed", "Timing changed");
-    return c.redirect("/settings?done=timing", 303);
+    const warmupOn = body.warmup_enabled === "1";
+    settings.setWarmupEnabled(warmupOn);
+    if (body.warmup_start_now === "1") settings.startWarmup();
+    repo.addEvent(null, "user", "settings_changed", `Timing changed; warm-up ${warmupOn ? "on" : "off"}${body.warmup_start_now === "1" ? ", started now" : ""}`);
+    return c.redirect("/settings/timing?done=timing", 303);
   });
+
+  const showAlerts = (c: Context<Env>, extra: { notice?: string; error?: string } = {}, status: 200 | 400 = 200) =>
+    c.html(alertsPage(ctx(c), { alertUrl: settings.alertUrl(), notifyAdminOnReview: settings.notifyAdminOnReview(), ...extra }), status);
+
+  app.get("/settings/alerts", (c) => showAlerts(c, doneNotice(c)));
 
   app.post("/settings/alerts", async (c) => {
     const body = await c.req.parseBody();
@@ -768,27 +823,21 @@ export function createApp(deps: WebDeps): Hono<Env> {
       } catch {
         ok = false;
       }
-      if (!ok) return showSettings(c, { error: "The alert URL must start with https:// (or http://)." }, 400);
+      if (!ok) return showAlerts(c, { error: "The alert URL must start with https:// (or http://)." }, 400);
     }
     settings.setAlertUrl(url || undefined);
     settings.setNotifyAdminOnReview(body.notify_review === "1");
     repo.addEvent(null, "user", "settings_changed", `Alerts ${url ? "on" : "off"}; WhatsApp on review ${body.notify_review === "1" ? "on" : "off"}`);
-    return c.redirect("/settings?done=saved", 303);
+    return c.redirect("/settings/alerts?done=saved", 303);
   });
 
-  app.post("/settings/warmup", async (c) => {
-    const body = await c.req.parseBody();
-    settings.setWarmupEnabled(body.enabled === "1");
-    if (body.start_now === "1") settings.startWarmup();
-    repo.addEvent(null, "user", "settings_changed", `Warm-up ${body.enabled === "1" ? "on" : "off"}${body.start_now === "1" ? ", started now" : ""}`);
-    return c.redirect("/settings?done=saved", 303);
-  });
+  app.get("/settings/agent", (c) => c.html(agentPage(ctx(c), { agentMayReject: perms().agentMayReject, ...doneNotice(c) })));
 
   app.post("/settings/agent", async (c) => {
     const on = (await c.req.parseBody()).agent_may_reject === "1";
     repo.setMeta("agent_may_reject", on ? "1" : "0");
     repo.addEvent(null, "user", "settings_changed", `AI agent may reject: ${on ? "yes" : "no"}`);
-    return c.redirect("/settings?done=saved", 303);
+    return c.redirect("/settings/agent?done=saved", 303);
   });
 
   // ── Export and import (user only) ─────────────────────────────────────────
@@ -819,7 +868,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       JSON.stringify(
         {
           format: BLACKLIST_FORMAT,
-          version: 1,
+          version: SETTINGS_VERSION,
           exportedAt: repo.now().toISOString(),
           entries: repo.listBlacklist().map((e) => ({ kind: e.kind, value: e.value, groupJid: e.groupJid, reason: e.reason, createdAt: e.createdAt })),
         },
@@ -837,7 +886,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       JSON.stringify(
         {
           format: SETTINGS_FORMAT,
-          version: 1,
+          version: SETTINGS_VERSION,
           exportedAt: repo.now().toISOString(),
           groups: settings.groups.list().map((g) => ({ jid: g.jid, enabled: g.enabled, name: g.name, form: g.form, texts: g.texts })),
           timing: settings.timing(),

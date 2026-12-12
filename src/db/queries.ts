@@ -54,6 +54,8 @@ export interface Application {
   answerSources: Record<string, AnswerSource>;
   quietUntil: string | null;
   reminderCount: number;
+  /** When it entered its current state ("waiting since" on the list). */
+  stateSince: string;
 }
 
 export interface AppEvent {
@@ -159,6 +161,7 @@ function toApplication(r: Row): Application {
     answerSources: parseJson(r.answer_sources, {}),
     quietUntil: (r.quiet_until as string | null) ?? null,
     reminderCount: (r.reminder_count as number | null) ?? 0,
+    stateSince: (r.state_since as string | null) ?? (r.requested_at as string),
   };
 }
 
@@ -226,10 +229,10 @@ export class Repo {
       const final = isFinal(input.state);
       const result = this.db
         .prepare(
-          `INSERT INTO applications (group_jid, requester_jid, phone, state, requested_at, decided_at, decided_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO applications (group_jid, requester_jid, phone, state, requested_at, decided_at, decided_by, state_since)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(input.groupJid, input.requesterJid, input.phone ?? null, input.state, now, final ? now : null, final ? input.actor : null);
+        .run(input.groupJid, input.requesterJid, input.phone ?? null, input.state, now, final ? now : null, final ? input.actor : null, now);
       const id = Number(result.lastInsertRowid);
       this.addEvent(id, input.actor, "requested", input.detail ?? `New request, state ${input.state}`);
       return this.getApplication(id)!;
@@ -388,10 +391,10 @@ export class Repo {
       const now = this.nowIso();
       const final = isFinal(to);
       const result = this.db
-        .prepare("UPDATE applications SET state = ?, decided_at = ?, decided_by = ? WHERE id = ? AND state = ?")
-        .run(to, final ? now : null, final ? opts.actor : null, id, app.state);
+        .prepare("UPDATE applications SET state = ?, decided_at = ?, decided_by = ?, state_since = ? WHERE id = ? AND state = ?")
+        .run(to, final ? now : null, final ? opts.actor : null, now, id, app.state);
       if (result.changes !== 1) throw new TransitionError(`Application ${id} changed while updating`);
-      this.addEvent(id, opts.actor, opts.action, opts.detail ?? `${app.state} -> ${to}`);
+      this.addEvent(id, opts.actor, opts.action, opts.detail ?? null);
       return this.getApplication(id)!;
     })();
   }
@@ -516,6 +519,14 @@ export class Repo {
 
   countSentSince(iso: string): number {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at >= ?").get(iso) as { n: number }).n;
+  }
+
+  /** This application's messages still waiting to be sent (not given up on). */
+  pendingForApplication(applicationId: number, maxAttempts: number): { kind: OutboxKind; sendAfter: string }[] {
+    const rows = this.db
+      .prepare("SELECT kind, not_before, created_at FROM outbox WHERE application_id = ? AND sent_at IS NULL AND attempts < ? ORDER BY id")
+      .all(applicationId, maxAttempts) as { kind: OutboxKind; not_before: string | null; created_at: string }[];
+    return rows.map((r) => ({ kind: r.kind, sendAfter: r.not_before ?? r.created_at }));
   }
 
   countUnsent(maxAttempts: number): number {

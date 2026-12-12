@@ -1,7 +1,8 @@
 // The five fake applicants for the Milestone 8 review dry run.
 // Only the first one should be approved; the rest should be flagged.
 // Everything except the real person you pass in is obviously fake.
-import { storableMessage } from "../src/core/form.ts";
+import { DEFAULT_FORM, renderForm, storableMessage } from "../src/core/form.ts";
+import { DEFAULT_TEXTS, renderText } from "../src/core/texts.ts";
 import type { Repo } from "../src/db/queries.ts";
 
 export interface RealPerson {
@@ -48,11 +49,14 @@ export function seedDemo(repo: Repo, real: RealPerson): { id: number; jid: strin
     const app = repo.createApplication({ groupJid: DEMO_GROUP, requesterJid: jid, phone: a.phone, state: "WAITING_REPLY", actor: "bot", detail: "Demo applicant" });
     const reply = `Name: ${a.name}\nAndrew ID: ${a.andrewId}\nGraduation year: ${a.year}${a.extraText ? `\n\n${a.extraText}` : ""}`;
     repo.updateApplication(app.id, { introSentAt: repo.now().toISOString() });
+    repo.addMessage(app.id, "out", renderText(DEFAULT_TEXTS.intro, { groupName: "Demo Group", form: renderForm(DEFAULT_FORM), deadline: "3 days" }));
+    repo.addEvent(app.id, "bot", "message_sent", "intro message sent");
     repo.addMessage(app.id, "in", storableMessage(reply));
+    repo.addEvent(app.id, "bot", "reply_received", null);
     repo.transition(app.id, "NEEDS_REVIEW", {
       actor: "bot",
       action: "replied",
-      detail: "Valid reply received",
+      detail: "Quiet after their last message: 3 of 3 field(s) read from the messages",
       fields: {
         name: a.name,
         andrewId: a.andrewId,

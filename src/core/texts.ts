@@ -1,5 +1,6 @@
 // Each group's message texts. Pure: no I/O.
-// Placeholders: {GROUP_NAME} (the group's name in messages) and {FORM} (the form lines).
+// Placeholders: {GROUP_NAME} (the group's name in messages), {FORM} (the form lines)
+// and {DEADLINE} (how long they have to reply, like "3 days", from the timing settings).
 
 export interface OptionalText {
   on: boolean;
@@ -27,9 +28,12 @@ To confirm you're a CMU student, please copy this message, fill it in, and send 
 
 We only use these details to confirm you're a CMU student, and delete them within 30 days of a decision.
 
-If we don't hear back within 3 days, your request will be closed.`,
-  reminder:
-    "Assalamu alaikum, a quick reminder to send your details so we can review your request to join {GROUP_NAME}. Copy the message above, fill it in, and send it back. Requests close after 3 days.",
+If we don't hear back within {DEADLINE}, your request will be closed.`,
+  reminder: `Assalamu alaikum, a quick reminder: please reply with your details so we can review your request to join {GROUP_NAME}:
+
+{FORM}
+
+Requests close {DEADLINE} after they're made.`,
   received: "Thank you, we received your details. We'll review your request soon.",
   alsoReceived: "We've also received your request to join {GROUP_NAME}.",
   approved: { on: false, text: "Your request to join {GROUP_NAME} was approved. Welcome." },
@@ -49,9 +53,31 @@ export const TEXT_LABELS: Record<keyof GroupTexts, string> = {
 
 export const MAX_TEXT = 2000;
 
-/** Fill in {GROUP_NAME} and {FORM}. */
-export function renderText(template: string, values: { groupName: string; form?: string }): string {
-  return template.replaceAll("{GROUP_NAME}", values.groupName).replaceAll("{FORM}", values.form ?? "");
+/**
+ * The defaults before {DEADLINE} existed. Groups whose stored texts still equal
+ * these are moved to the new defaults by migration 006; edited texts are left alone.
+ */
+export const LEGACY_DEFAULT_TEXTS = {
+  intro: DEFAULT_TEXTS.intro.replace("{DEADLINE}", "3 days"),
+  reminder:
+    "Assalamu alaikum, a quick reminder to send your details so we can review your request to join {GROUP_NAME}. Copy the message above, fill it in, and send it back. Requests close after 3 days.",
+} as const;
+
+/** 72 hours -> "3 days", 24 -> "1 day", 36 -> "36 hours". */
+export function formatDeadline(hours: number): string {
+  if (hours % 24 === 0) {
+    const days = hours / 24;
+    return `${days} day${days === 1 ? "" : "s"}`;
+  }
+  return `${hours} hour${hours === 1 ? "" : "s"}`;
+}
+
+/** Fill in {GROUP_NAME}, {FORM} and {DEADLINE}. */
+export function renderText(template: string, values: { groupName: string; form?: string; deadline?: string }): string {
+  return template
+    .replaceAll("{GROUP_NAME}", values.groupName)
+    .replaceAll("{FORM}", values.form ?? "")
+    .replaceAll("{DEADLINE}", values.deadline ?? "");
 }
 
 export type TextsResult = { ok: true; texts: GroupTexts } | { ok: false; error: string };
@@ -84,6 +110,15 @@ export function validateTexts(input: {
   }
   if (!texts.intro.includes("{FORM}")) return { ok: false, error: "The intro must contain {FORM}, where the form lines go." };
   return { ok: true, texts };
+}
+
+/** Replace texts that still equal the old defaults with the new ones. */
+export function upgradeLegacyTexts(texts: GroupTexts): GroupTexts {
+  return {
+    ...texts,
+    intro: texts.intro === LEGACY_DEFAULT_TEXTS.intro ? DEFAULT_TEXTS.intro : texts.intro,
+    reminder: texts.reminder === LEGACY_DEFAULT_TEXTS.reminder ? DEFAULT_TEXTS.reminder : texts.reminder,
+  };
 }
 
 /** Stored JSON back to texts; anything missing falls back to the defaults. */

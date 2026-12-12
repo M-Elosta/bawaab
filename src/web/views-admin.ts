@@ -1,12 +1,11 @@
 // HTML for the status, WhatsApp linking and group settings pages.
-// These pages are for Mo only: REVIEW.md tells Claude in Chrome never to open
-// /whatsapp or /settings. Every value is escaped by Hono's `html` template.
+// These pages are for the user only: the server refuses them to the AI agent login. Every value is escaped by Hono's `html` template.
 import { html, raw } from "hono/html";
 import type { GroupInfo, LinkState, LinkStatus } from "../bot/whatsapp.ts";
 import { formatPairingCode } from "../bot/whatsapp.ts";
-import { FIELD_TYPE_LABELS, FIELD_TYPES, MAX_FIELDS, type FormField } from "../core/form.ts";
+import { FIELD_TYPE_HELP, FIELD_TYPE_LABELS, FIELD_TYPES, MAX_FIELDS, type FormField } from "../core/form.ts";
 import { formatLocal } from "../core/time.ts";
-import { TIMING_LIMITS, type Timing } from "../core/timing.ts";
+import { DEADLINE_DAYS_LIMITS, deadlineDays, TIMING_LIMITS, type Timing } from "../core/timing.ts";
 import { MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
 import { layout, message, type PageContext } from "./views.ts";
 
@@ -107,7 +106,8 @@ ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are scre
 <h2>Outbox</h2>
 <dl class="fields">
   <dt>Messages waiting</dt><dd>${d.outbox.waiting}</dd>
-  <dt>Sent today</dt><dd>${d.outbox.sentToday} of ${d.outbox.maxPerDay}${d.outbox.warmupDay ? ` (warm-up day ${d.outbox.warmupDay} of 14)` : ""}</dd>
+  <dt>Sent today</dt><dd>${d.outbox.sentToday} of ${d.outbox.maxPerDay}</dd>
+  ${d.outbox.warmupDay ? html`<dt>Warm-up</dt><dd>day ${d.outbox.warmupDay} of 14, today's cap ${d.outbox.maxPerDay}</dd>` : ""}
   <dt>Failed (gave up)</dt><dd>${d.outbox.failed}</dd>
 </dl>
 
@@ -159,10 +159,11 @@ export function whatsappPage(
   <button type="submit">Unlink and start over with a new QR code</button>
 </form>`;
   }
-  return layout(
+  return settingsLayout(
     "WhatsApp link",
     ctx,
-    html`<h1>WhatsApp link: ${LINK_STATE_LABELS[link.state]}</h1>
+    "whatsapp",
+    html`<h2>${LINK_STATE_LABELS[link.state]}</h2>
 ${message(d.notice, d.error)}
 ${body}`,
     waiting ? { refreshSeconds: 5 } : {},
@@ -228,118 +229,110 @@ export function whatsappConfirmPage(ctx: PageContext, action: WhatsAppAction, li
 
 // ── /settings ────────────────────────────────────────────────────────────────
 
-export function settingsPage(
-  ctx: PageContext,
-  d: {
-    rows: GroupRow[];
-    groupsError?: string | undefined;
-    notice?: string | undefined;
-    error?: string | undefined;
-    agentMayReject: boolean;
-    timing: Timing;
-    alertUrl: string | undefined;
-    notifyAdminOnReview: boolean;
-    warmup: { enabled: boolean; day: number | undefined; cap: number };
-  },
-): Html {
-  return layout(
-    "Settings",
-    ctx,
-    html`<h1>Settings</h1>
-${message(d.notice, d.error)}
-<h2>Groups</h2>
-<p><small>Only groups switched on are screened. Join requests for all other groups are ignored completely.</small></p>
-${d.groupsError ? html`<p class="warning" role="alert">${d.groupsError}</p>` : ""}
-${
-  d.rows.length === 0
-    ? html`<p>The bot is not in any group yet. Add its number to your group in WhatsApp first.</p>`
-    : html`<div class="scroll"><table>
-  <caption>Groups (${d.rows.length})</caption>
+export const SETTINGS_TABS = {
+  groups: { label: "Groups", href: "/settings" },
+  timing: { label: "Timing", href: "/settings/timing" },
+  alerts: { label: "Alerts", href: "/settings/alerts" },
+  agent: { label: "AI agent", href: "/settings/agent" },
+  whatsapp: { label: "WhatsApp link", href: "/whatsapp" },
+  data: { label: "Export and import", href: "/export" },
+} as const;
+
+export type SettingsTab = keyof typeof SETTINGS_TABS;
+
+/** The tab bar on every settings page (the WhatsApp link and export pages included). */
+export function settingsTabs(active: SettingsTab): Html {
+  return html`<nav class="tabs" aria-label="Settings">
+  <ul>${(Object.keys(SETTINGS_TABS) as SettingsTab[]).map(
+    (t) => html`<li><a href="${SETTINGS_TABS[t].href}" ${t === active ? html`aria-current="page"` : ""}>${SETTINGS_TABS[t].label}</a></li>`,
+  )}</ul>
+</nav>`;
+}
+
+function settingsLayout(title: string, ctx: PageContext, tab: SettingsTab, body: Html, opts: { refreshSeconds?: number } = {}): Html {
+  return layout(title, ctx, html`<h1>Settings: ${title}</h1>${settingsTabs(tab)}${body}`, opts);
+}
+
+/** A group row on the Groups tab, with its label and why it can't be switched on (if so). */
+export interface GroupListRow extends GroupRow {
+  label: string;
+  cannotSwitchOn: string | undefined;
+}
+
+export const GROUP_SEARCH_LIMIT = 50;
+
+function groupTable(caption: string, rows: GroupListRow[], search: { q: string; adminOnly: boolean }): Html {
+  return html`<div class="scroll"><table>
+  <caption>${caption}</caption>
   <thead><tr><th scope="col">Group</th><th scope="col">Members</th><th scope="col">Bot is admin</th><th scope="col">Approve new participants</th><th scope="col">Screening</th><th scope="col">Messages and form</th></tr></thead>
-  <tbody>${d.rows.map(
+  <tbody>${rows.map(
     (r) => html`<tr>
-    <td dir="auto">${r.whatsappName ?? html`${r.name ?? r.jid} <small>(the bot is no longer in this group)</small>`}</td>
+    <td dir="auto">${r.label}${r.whatsappName === undefined ? html` <small>(the bot is no longer in this group)</small>` : ""}</td>
     <td>${r.info ? r.info.size : ""}</td>
     <td>${r.info ? yesNo(r.info.botIsAdmin) : ""}</td>
     <td>${r.info ? (r.info.approvalRequired ? "on" : "off") : ""}</td>
     <td><form method="post" action="/settings/groups/toggle">
       <input type="hidden" name="jid" value="${r.jid}">
       <input type="hidden" name="enable" value="${r.enabled ? "0" : "1"}">
+      <input type="hidden" name="q" value="${search.q}">
+      ${search.adminOnly ? html`<input type="hidden" name="admin" value="1">` : ""}
       <strong>${r.enabled ? "On" : "Off"}</strong>
-      <button type="submit">${r.enabled ? "Switch off" : "Switch on"}</button>
+      ${
+        !r.enabled && r.cannotSwitchOn
+          ? html`<button type="submit" disabled aria-describedby="why-${r.jid}">Switch on</button> <small id="why-${r.jid}">Can't switch on: ${r.cannotSwitchOn}.</small>`
+          : html`<button type="submit">${r.enabled ? "Switch off" : "Switch on"}</button>`
+      }
     </form></td>
     <td><a href="/settings/groups/${encodeURIComponent(r.jid)}">Edit messages and form</a></td>
   </tr>`,
   )}</tbody>
-</table></div>
-<p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>`
-}
-${timingSection(d.timing)}
-<h2>Warm-up for a new number</h2>
-<p>${d.warmup.day ? `Warming up: day ${d.warmup.day} of 14, today's cap is ${d.warmup.cap} messages.` : "Not warming up now."}</p>
-<form method="post" action="/settings/warmup">
-  <p><label><input type="checkbox" name="enabled" value="1" ${d.warmup.enabled ? html`checked` : ""}> After a new phone is linked, start the daily cap at 20 and raise it to the normal cap over 14 days</label></p>
-  <p><label><input type="checkbox" name="start_now" value="1"> Start a warm-up now</label></p>
-  <p><button type="submit">Save warm-up</button></p>
-</form>
-<h2>Alerts</h2>
-<form method="post" action="/settings/alerts">
-  <label for="alert_url">Alert URL: an ntfy topic (like https://ntfy.sh/your-secret-topic) or any webhook. Leave empty for no alerts.</label>
-  <input id="alert_url" name="alert_url" type="url" maxlength="500" value="${d.alertUrl ?? ""}">
-  <p><small>Sent when WhatsApp is disconnected for more than 10 minutes, when it logs the bot out, when a group loses its admin or approval setting, and when messages fail to send. Each alert is sent once until it clears. The alert text never contains applicant details.</small></p>
-  <p><label><input type="checkbox" name="notify_review" value="1" ${d.notifyAdminOnReview ? html`checked` : ""}> Also send me (ADMIN_PHONE) a WhatsApp message each time someone reaches Needs review</label></p>
-  <p><button type="submit">Save alerts</button></p>
-</form>
-<h2>Export and import</h2>
-<p><a href="/export">Export or import the blacklist and settings</a> (for moving to a new server)</p>
-<h2>AI agent</h2>
-<form method="post" action="/settings/agent">
-  <p><label><input type="checkbox" name="agent_may_reject" value="1" ${d.agentMayReject ? html`checked` : ""}> The AI agent may reject applicants</label></p>
-  <p><small>Off by default: the agent can only approve or mark "Needs a human". Blacklisting always stays with the user.</small></p>
-  <p><button type="submit">Save AI agent setting</button></p>
-</form>`,
-  );
+</table></div>`;
 }
 
-export function groupSettingsPage(
+export function groupsSettingsPage(
   ctx: PageContext,
   d: {
-    row: GroupRow;
-    conf: { jid: string; enabled: boolean; name: string; form: FormField[]; texts: GroupTexts };
+    screened: GroupListRow[];
+    /** All groups not screened, before the search. */
+    otherCount: number;
+    /** Search results among the other groups, or undefined before a search. */
+    results: GroupListRow[] | undefined;
+    search: { q: string; adminOnly: boolean };
+    groupsError?: string | undefined;
     notice?: string | undefined;
     error?: string | undefined;
   },
 ): Html {
-  const { conf } = d;
-  const area = (key: "intro" | "reminder" | "received" | "alsoReceived", rows = 3) => html`<label for="${key}">${TEXT_LABELS[key]}</label>
-  <textarea id="${key}" name="${key}" rows="${rows}" maxlength="${MAX_TEXT}" dir="auto" required>${conf.texts[key]}</textarea>`;
-  const optional = (key: "approved" | "rejected" | "expired") => html`<fieldset>
-  <legend>${TEXT_LABELS[key]}</legend>
-  <label><input type="checkbox" name="${key}_on" value="1" ${conf.texts[key].on ? html`checked` : ""}> Send this message</label>
-  <label for="${key}">Text</label>
-  <textarea id="${key}" name="${key}" rows="2" maxlength="${MAX_TEXT}" dir="auto" required>${conf.texts[key].text}</textarea>
-</fieldset>`;
-  return layout(
-    "Group messages and form",
+  const searched = d.results !== undefined;
+  return settingsLayout(
+    "Groups",
     ctx,
-    html`<h1>Messages and form: <span dir="auto">${d.row.whatsappName ?? conf.name}</span></h1>
-${message(d.notice, d.error)}
-<p>Screening is <strong>${conf.enabled ? "on" : "off"}</strong> for this group. <a href="/settings">Back to Settings</a></p>
-<h2>Messages</h2>
-<p><small>Placeholders: {GROUP_NAME} is the name below, {FORM} is the form lines. The intro must contain {FORM}.</small></p>
-<form method="post" action="/settings/groups/${encodeURIComponent(conf.jid)}">
-  <label for="name">Group name used in messages</label>
-  <input id="name" name="name" required maxlength="100" value="${conf.name}" dir="auto">
-  ${area("intro", 12)}
-  ${area("reminder")}
-  ${area("received")}
-  ${area("alsoReceived")}
-  ${optional("approved")}
-  ${optional("rejected")}
-  ${optional("expired")}
-  <p><button type="submit">Save messages</button></p>
+    "groups",
+    html`${message(d.notice, d.error)}
+<p><small>Only groups switched on are screened. Join requests for all other groups are ignored completely. A group can be switched on only when the bot is an admin and "Approve new participants" is on.</small></p>
+${d.groupsError ? html`<p class="warning" role="alert">${d.groupsError}</p>` : ""}
+<h2>Screened groups</h2>
+${d.screened.length === 0 ? html`<p>No group is switched on yet. Find one below and switch it on.</p>` : groupTable(`Screened (${d.screened.length})`, d.screened, d.search)}
+<h2>Other groups (${d.otherCount})</h2>
+<form method="get" action="/settings" class="filters">
+  <label for="gq">Search by name</label>
+  <input id="gq" name="q" value="${d.search.q}" maxlength="100" dir="auto">
+  <label><input type="checkbox" name="admin" value="1" ${d.search.adminOnly ? html`checked` : ""}> Only groups where the bot is admin</label>
+  <input type="hidden" name="search" value="1">
+  <button type="submit">Search</button>
 </form>
-${formSection(conf.form, `/settings/groups/${encodeURIComponent(conf.jid)}/form`)}`,
+${
+  !searched
+    ? html`<p><small>Search to see them. Leave the box empty to list them all.</small></p>`
+    : d.results!.length === 0
+      ? html`<p>No group matches.</p>`
+      : html`${groupTable(
+          d.results!.length > GROUP_SEARCH_LIMIT ? `Matches: showing ${GROUP_SEARCH_LIMIT} of ${d.results!.length}` : `Matches (${d.results!.length})`,
+          d.results!.slice(0, GROUP_SEARCH_LIMIT),
+          d.search,
+        )}${d.results!.length > GROUP_SEARCH_LIMIT ? html`<p><small>Type more of the name to narrow it down.</small></p>` : ""}`
+}
+<p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>`,
   );
 }
 
@@ -354,31 +347,141 @@ function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec", label: string
 </fieldset>`;
 }
 
-function numberInput(key: keyof typeof TIMING_LIMITS, label: string, value: number): Html {
-  const lim = TIMING_LIMITS[key];
-  return html`<label for="${key}">${label}</label>
-<input id="${key}" name="${key}" type="number" min="${lim.min}" max="${lim.max}" value="${value}" required>`;
+function numberInput(key: string, value: number, lim: { min: number; max: number }, label: string): Html {
+  return html`<input id="${key}" name="${key}" type="number" min="${lim.min}" max="${lim.max}" value="${value}" required aria-label="${label}">`;
 }
 
-export function timingSection(t: Timing): Html {
-  return html`<h2>Timing</h2>
-<p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
+export function timingPage(
+  ctx: PageContext,
+  d: {
+    timing: Timing;
+    /** Whether the advanced settings differ from the defaults. */
+    advancedChanged: boolean;
+    warmup: { enabled: boolean; day: number | undefined; cap: number };
+    notice?: string | undefined;
+    error?: string | undefined;
+  },
+): Html {
+  const t = d.timing;
+  const days = deadlineDays(t.replyDeadlineHours);
+  return settingsLayout(
+    "Timing",
+    ctx,
+    "timing",
+    html`${message(d.notice, d.error)}
 <form method="post" action="/settings/timing">
-  ${rangeInputs("introDelaySec", "Delay before the intro (seconds)", t.introDelaySec)}
-  ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
-  ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
-  ${numberInput("reminderAfterHours", "First reminder after (hours since the intro; each next reminder after the same time again)", t.reminderAfterHours)}
-  ${numberInput("reminderCount", "Number of reminders (0 to 3)", t.reminderCount)}
-  ${numberInput("replyDeadlineHours", "Reply deadline (hours since the intro)", t.replyDeadlineHours)}
-  ${numberInput("maxPerDay", "Daily message cap", t.maxPerDay)}
+  <p class="sentence">Close requests after ${numberInput("replyDeadlineDays", days, DEADLINE_DAYS_LIMITS, "Days before a request with no reply is closed")} days with no reply</p>
+  ${t.replyDeadlineHours !== days * 24 ? html`<p><small>Now ${t.replyDeadlineHours} hours. Saving sets it to whole days.</small></p>` : ""}
+  <p class="sentence">Send ${numberInput("reminderCount", t.reminderCount, TIMING_LIMITS.reminderCount, "Number of reminders")} reminder(s)</p>
+  <p class="sentence">Send at most ${numberInput("maxPerDay", t.maxPerDay, TIMING_LIMITS.maxPerDay, "Most messages sent a day")} messages a day</p>
+  <details>
+    <summary>Show advanced settings ${d.advancedChanged ? html`<span class="tag">Advanced settings: changed</span>` : ""}</summary>
+    <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
+    ${rangeInputs("introDelaySec", "Delay before the intro (seconds)", t.introDelaySec)}
+    ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
+    ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
+    <label for="reminderAfterHours">Hours before the first reminder (each next reminder comes the same time later)</label>
+    <input id="reminderAfterHours" name="reminderAfterHours" type="number" min="${TIMING_LIMITS.reminderAfterHours.min}" max="${TIMING_LIMITS.reminderAfterHours.max}" value="${t.reminderAfterHours}" required>
+    <fieldset>
+      <legend>Warm-up for a new number</legend>
+      <p>${d.warmup.day ? `Warming up: day ${d.warmup.day} of 14, today's cap is ${d.warmup.cap} messages.` : "Not warming up now."}</p>
+      <label><input type="checkbox" name="warmup_enabled" value="1" ${d.warmup.enabled ? html`checked` : ""}> After a new phone is linked, start the daily cap at 20 and raise it to the normal cap over 14 days</label>
+      <label><input type="checkbox" name="warmup_start_now" value="1"> Start a warm-up now</label>
+    </fieldset>
+  </details>
   <p><button type="submit">Save timing</button></p>
-</form>`;
+</form>`,
+  );
+}
+
+export function alertsPage(
+  ctx: PageContext,
+  d: { alertUrl: string | undefined; notifyAdminOnReview: boolean; notice?: string | undefined; error?: string | undefined },
+): Html {
+  return settingsLayout(
+    "Alerts",
+    ctx,
+    "alerts",
+    html`${message(d.notice, d.error)}
+<form method="post" action="/settings/alerts">
+  <label for="alert_url">Alert URL: an ntfy topic (like https://ntfy.sh/your-secret-topic) or any webhook. Leave empty for no alerts.</label>
+  <input id="alert_url" name="alert_url" type="url" maxlength="500" value="${d.alertUrl ?? ""}">
+  <p><small>Sent when WhatsApp is disconnected for more than 10 minutes, when it logs the bot out, when a group loses its admin or approval setting, and when messages fail to send. Each alert is sent once until it clears. The alert text never contains applicant details.</small></p>
+  <p><label><input type="checkbox" name="notify_review" value="1" ${d.notifyAdminOnReview ? html`checked` : ""}> Also send me (ADMIN_PHONE) a WhatsApp message each time someone reaches Needs review</label></p>
+  <p><button type="submit">Save alerts</button></p>
+</form>`,
+  );
+}
+
+export function agentPage(ctx: PageContext, d: { agentMayReject: boolean; notice?: string | undefined }): Html {
+  return settingsLayout(
+    "AI agent",
+    ctx,
+    "agent",
+    html`${message(d.notice)}
+<form method="post" action="/settings/agent">
+  <p><label><input type="checkbox" name="agent_may_reject" value="1" ${d.agentMayReject ? html`checked` : ""}> The AI agent may reject applicants</label></p>
+  <p><small>Off by default: the agent can only approve or mark "Needs a human". Blacklisting always stays with the user.</small></p>
+  <p><button type="submit">Save AI agent setting</button></p>
+</form>`,
+  );
+}
+
+export function groupSettingsPage(
+  ctx: PageContext,
+  d: {
+    row: GroupRow;
+    label: string;
+    conf: { jid: string; enabled: boolean; name: string; form: FormField[]; texts: GroupTexts };
+    /** What {DEADLINE} becomes now, like "3 days". */
+    deadline: string;
+    notice?: string | undefined;
+    error?: string | undefined;
+  },
+): Html {
+  const { conf } = d;
+  const jid = encodeURIComponent(conf.jid);
+  // Texts below the form fields belong to the messages form through the form="" attribute (plain HTML).
+  const area = (key: "intro" | "reminder" | "received" | "alsoReceived", rows: number, outside = false) => html`<label for="${key}">${TEXT_LABELS[key]}</label>
+  <textarea id="${key}" name="${key}" rows="${rows}" maxlength="${MAX_TEXT}" dir="auto" ${outside ? html`form="texts-form"` : html`required`}>${conf.texts[key]}</textarea>`;
+  const optional = (key: "approved" | "rejected" | "expired") => html`<fieldset>
+  <legend>${TEXT_LABELS[key]}</legend>
+  <label><input type="checkbox" name="${key}_on" value="1" form="texts-form" ${conf.texts[key].on ? html`checked` : ""}> Send this message</label>
+  <label for="${key}">Text</label>
+  <textarea id="${key}" name="${key}" rows="2" maxlength="${MAX_TEXT}" dir="auto" form="texts-form">${conf.texts[key].text}</textarea>
+</fieldset>`;
+  return layout(
+    "Group messages and form",
+    ctx,
+    html`<h1>Messages and form: <span dir="auto">${d.label}</span></h1>
+${message(d.notice, d.error)}
+<p>Screening is <strong>${conf.enabled ? "on" : "off"}</strong> for this group. <a href="/settings">Back to Settings</a></p>
+<h2>Messages</h2>
+<p><small>Placeholders: {GROUP_NAME} is the name below, {FORM} is the form lines, {DEADLINE} is how long they have to reply (now "${d.deadline}", set on the Timing page). The intro must contain {FORM}.</small></p>
+<form method="post" action="/settings/groups/${jid}" id="texts-form">
+  <label for="name">Group name used in messages</label>
+  <input id="name" name="name" required maxlength="100" value="${conf.name}" dir="auto">
+  ${area("intro", 12)}
+  ${area("received", 2)}
+  <p><button type="submit">Save messages</button> <small>Saves the messages under "More messages" too.</small></p>
+</form>
+${formSection(conf.form, `/settings/groups/${jid}/form`)}
+<details>
+  <summary>More messages: reminder, also received, approved, rejected, expired</summary>
+  ${area("reminder", 6, true)}
+  ${area("alsoReceived", 2, true)}
+  ${optional("approved")}
+  ${optional("rejected")}
+  ${optional("expired")}
+  <p><button type="submit" form="texts-form">Save messages</button></p>
+</details>`,
+  );
 }
 
 export function formSection(fields: FormField[], action: string): Html {
   const rows = [...fields, ...(fields.length < MAX_FIELDS ? [{ id: "", label: "", type: "text" as const }] : [])];
   return html`<h2>Form fields</h2>
-<p><small>The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. The first Text field is used as the name.</small></p>
+<p><small>The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. A form can have one Name, one Andrew ID and one Graduation year field.</small></p>
 <form method="post" action="${action}">
   <div class="scroll"><table>
     <caption>Fields (${fields.length})</caption>
@@ -395,6 +498,8 @@ export function formSection(fields: FormField[], action: string): Html {
     </tr>`,
     )}</tbody>
   </table></div>
+  <p><strong>What each type checks:</strong></p>
+  <ul class="types">${FIELD_TYPES.map((t) => html`<li>${FIELD_TYPE_HELP[t]}</li>`)}</ul>
   <input type="hidden" name="count" value="${rows.length}">
   <p><button type="submit">Save form fields</button></p>
 </form>`;

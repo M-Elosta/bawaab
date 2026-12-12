@@ -6,14 +6,27 @@
 // themselves; if not, they stay empty and the reviewer reads the conversation.
 import { cleanText, normalizeAndrewId, parseYear, westernDigits } from "./parser.ts";
 
-export const FIELD_TYPES = ["text", "andrew_id", "year"] as const;
+export const FIELD_TYPES = ["name", "text", "andrew_id", "year"] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 
 export const FIELD_TYPE_LABELS: Record<FieldType, string> = {
+  name: "Name",
   text: "Text",
   andrew_id: "Andrew ID",
   year: "Graduation year",
 };
+
+/** One line per type, shown on the form settings page: what each type checks. */
+export const FIELD_TYPE_HELP: Record<FieldType, string> = {
+  name: "Name: their name, 2 to 200 characters. Shown to reviewers, used for search, and matched against the directory.",
+  text: "Text: accepts anything, 2 to 200 characters.",
+  andrew_id:
+    "Andrew ID: letters and digits only, starting with a letter. Strips @andrew.cmu.edu, rejects student ID numbers, and powers the directory link and the duplicate warning.",
+  year: "Graduation year: reads 2028, 28 or ٢٠٢٨, and rejects impossible years (only this year up to 6 years ahead).",
+};
+
+/** Types a form can have at most one of: the bot uses their value for search, checks and the blacklist. */
+export const SINGLE_TYPES: readonly FieldType[] = ["name", "andrew_id", "year"];
 
 export interface FormField {
   /** Stable id, kept when the label changes. Lowercase letters, digits, "_". */
@@ -23,7 +36,7 @@ export interface FormField {
 }
 
 export const DEFAULT_FORM: readonly FormField[] = [
-  { id: "name", label: "Name", type: "text" },
+  { id: "name", label: "Name", type: "name" },
   { id: "andrew_id", label: "Andrew ID (the part before @andrew.cmu.edu)", type: "andrew_id" },
   { id: "grad_year", label: "Graduation year", type: "year" },
 ];
@@ -84,6 +97,7 @@ export function normalizeEditedAnswer(type: FieldType, value: string, currentYea
 
 // Extra words accepted as labels, per type, besides the configured label itself.
 const TYPE_ALIASES: Record<FieldType, string[]> = {
+  name: ["name", "full name"],
   text: [],
   andrew_id: ["andrew id", "andrewid", "andrew", "id"],
   year: ["graduation year", "grad year", "grad. year", "year"],
@@ -175,7 +189,7 @@ export function readConversation(texts: readonly string[], fields: readonly Form
 
 /**
  * The three values the rest of the bot uses (blacklist, duplicate checks, search):
- * the first text field is the name, the first Andrew ID field, the first year field.
+ * the Name field, the Andrew ID field and the year field (a form has at most one of each).
  */
 export function primaryValues(
   answers: Record<string, Answer>,
@@ -183,7 +197,7 @@ export function primaryValues(
 ): { name: string | null; andrewId: string | null; gradYear: number | null } {
   const first = (type: FieldType) => fields.find((f) => f.type === type);
   const val = (f: FormField | undefined) => (f ? answers[f.id] : undefined);
-  const name = val(first("text"));
+  const name = val(first("name"));
   const andrewId = val(first("andrew_id"));
   const gradYear = val(first("year"));
   return {
@@ -221,6 +235,22 @@ export function validateFormFields(input: { id?: string | undefined; label: stri
     fields.push({ id, label, type: raw.type });
   }
   if (fields.length === 0) return { ok: false, error: "Keep at least one field." };
+  for (const type of SINGLE_TYPES) {
+    if (fields.filter((f) => f.type === type).length > 1) return { ok: false, error: `A form can have only one ${FIELD_TYPE_LABELS[type]} field.` };
+  }
   if (fields.length > MAX_FIELDS) return { ok: false, error: `At most ${MAX_FIELDS} fields.` };
   return { ok: true, fields };
+}
+
+/**
+ * Forms saved before the Name type existed used "the first Text field is the name".
+ * Make that field a Name field, so nothing changes for them. Used by the database
+ * migration and when importing an older settings file.
+ */
+export function upgradeLegacyForm(fields: readonly FormField[]): FormField[] {
+  const out = fields.map((f) => ({ ...f }));
+  if (out.some((f) => f.type === "name")) return out;
+  const firstText = out.find((f) => f.type === "text");
+  if (firstText) firstText.type = "name";
+  return out;
 }

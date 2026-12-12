@@ -38,6 +38,15 @@ export function formatLocal(iso: string | null | undefined, tz = DEFAULT_TZ): st
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
 }
 
+/** "15:42" in the given time zone. */
+export function formatClock(iso: string | null | undefined, tz = DEFAULT_TZ): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = parts(d, tz);
+  return `${p.hour}:${p.minute}`;
+}
+
 /** Offset of the time zone from UTC at that instant, in milliseconds (Qatar: +3h). */
 function offsetMs(date: Date, tz: string): number {
   const p = parts(date, tz);

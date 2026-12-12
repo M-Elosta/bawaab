@@ -176,16 +176,28 @@ describe("/settings: groups", () => {
   it("lists every group the bot is in, with members, admin, approval and an on/off switch", async () => {
     const { get } = withApp();
     const { body } = await get("/settings");
-    expect(body).toContain("Groups (2)");
+    expect(body).toContain("Screened (1)");
     expect(body).toContain('<td dir="auto">Test Group</td>');
     expect(body).toContain('<input type="hidden" name="enable" value="0">'); // Test Group is on: offer "Switch off"
-    expect(body).toContain('<input type="hidden" name="enable" value="1">'); // New Group is off
-    expect(body).toContain(`href="/settings/groups/${encodeURIComponent(NEW_GROUP)}"`);
+    expect(body).toContain("Other groups (1)");
+    expect(body).not.toContain("New Group"); // the rest only after a search
+    const all = (await get("/settings?search=1")).body;
+    expect(all).toContain('<input type="hidden" name="enable" value="1">'); // New Group is off
+    expect(all).toContain(`href="/settings/groups/${encodeURIComponent(NEW_GROUP)}"`);
+    // Not admin and approval off: "Switch on" is disabled, with the reason.
+    expect(all).toContain("disabled");
+    expect(all).toContain("Can't switch on: The bot isn&#39;t an admin.");
   });
 
   it("switching a group on and off; the agent can't", async () => {
     const { t, post } = withApp();
-    const res = await post("/settings/groups/toggle", { jid: NEW_GROUP, enable: "1" });
+    // The server refuses to switch on a group where the bot isn't admin, even if the button is bypassed.
+    const refused = await post("/settings/groups/toggle", { jid: NEW_GROUP, enable: "1" });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("The bot isn&#39;t an admin");
+    expect(t.settings.groups.isEnabled(NEW_GROUP)).toBe(false);
+    t.wa.groups[1] = { ...t.wa.groups[1]!, botIsAdmin: true, approvalRequired: true };
+    const res = await post("/settings/groups/toggle", { jid: NEW_GROUP, enable: "1", q: "", search: "1" });
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("Screening is on for New Group.");
     expect(t.settings.groups.get(NEW_GROUP)).toMatchObject({ enabled: true, name: "New Group" });
@@ -199,7 +211,7 @@ describe("/settings: groups", () => {
     const { t, get, post } = withApp();
     const page = await get(`/settings/groups/${encodeURIComponent(GROUP)}`);
     expect(page.body).toContain("We only use these details to confirm you&#39;re a CMU student");
-    expect(page.body).toContain('name="expired_on" value="1" checked');
+    expect(page.body).toContain('name="expired_on" value="1" form="texts-form" checked');
     expect(page.body).not.toContain('name="approved_on" value="1" checked');
     const bad = await post(`/settings/groups/${encodeURIComponent(GROUP)}`, {
       name: "Test Group", intro: "no form here", reminder: "r", received: "x", alsoReceived: "a", approved: "y", rejected: "n", expired: "e",
@@ -225,7 +237,7 @@ describe("/settings: groups", () => {
   it("escapes group names from WhatsApp", async () => {
     const { t, get } = withApp();
     t.wa.groups.push({ jid: "1@g.us", name: "<script>x</script>", size: 1, botIsAdmin: true, approvalRequired: true });
-    const { body } = await get("/settings?refresh=1");
+    const { body } = await get("/settings?refresh=1&search=1");
     expect(body).not.toContain("<script>x");
     expect(body).toContain("&lt;script&gt;x&lt;/script&gt;");
   });
@@ -364,7 +376,8 @@ describe("migration 004 on existing data", () => {
       ('form_fields', '[{"id":"name","label":"Full name","type":"text"}]')`);
     migrate(db);
     expect(db.prepare("SELECT jid, enabled, name, form_json FROM groups").all()).toEqual([
-      { jid: NEW_GROUP, enabled: 1, name: "CMU-Q Group", form_json: '[{"id":"name","label":"Full name","type":"text"}]' },
+      // Migration 006 later makes the first Text field a Name field.
+      { jid: NEW_GROUP, enabled: 1, name: "CMU-Q Group", form_json: '[{"id":"name","label":"Full name","type":"name"}]' },
     ]);
   });
 });

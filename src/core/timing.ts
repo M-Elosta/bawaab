@@ -45,11 +45,14 @@ const LABELS: Record<keyof Timing, string> = {
   introDelaySec: "Delay before the intro (seconds)",
   quietMin: "Quiet period after their last message (minutes)",
   gapSec: "Gap between outgoing messages (seconds)",
-  reminderAfterHours: "First reminder after (hours)",
-  reminderCount: "Number of reminders",
-  replyDeadlineHours: "Reply deadline (hours)",
-  maxPerDay: "Daily message cap",
+  reminderAfterHours: "Hours before the first reminder",
+  reminderCount: "Reminders",
+  replyDeadlineHours: "Close requests after (hours)",
+  maxPerDay: "Messages a day",
 };
+
+/** The settings page asks for whole days: "Close requests after [3] days with no reply". */
+export const DEADLINE_DAYS_LIMITS = { min: 1, max: 30 } as const;
 
 /** Check timing from the settings form (all numbers as text). Lists every problem. */
 export function validateTiming(input: Record<string, string | undefined>): TimingResult {
@@ -76,11 +79,14 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     gapSec: range("gapSec"),
     reminderAfterHours: num("reminderAfterHours", LABELS.reminderAfterHours, TIMING_LIMITS.reminderAfterHours),
     reminderCount: num("reminderCount", LABELS.reminderCount, TIMING_LIMITS.reminderCount),
-    replyDeadlineHours: num("replyDeadlineHours", LABELS.replyDeadlineHours, TIMING_LIMITS.replyDeadlineHours),
+    replyDeadlineHours:
+      input.replyDeadlineDays !== undefined
+        ? num("replyDeadlineDays", "Close requests after (days)", DEADLINE_DAYS_LIMITS) * 24
+        : num("replyDeadlineHours", LABELS.replyDeadlineHours, TIMING_LIMITS.replyDeadlineHours),
     maxPerDay: num("maxPerDay", LABELS.maxPerDay, TIMING_LIMITS.maxPerDay),
   };
   if (timing.reminderCount > 0 && timing.reminderAfterHours * timing.reminderCount >= timing.replyDeadlineHours) {
-    errors.push("The last reminder must come before the reply deadline: lower the reminders or raise the deadline.");
+    errors.push("The last reminder must come before requests close: send fewer reminders, send them sooner, or close requests later.");
   }
   return errors.length ? { ok: false, errors } : { ok: true, timing };
 }
@@ -102,4 +108,20 @@ export function parseStoredTiming(json: string | undefined, defaults: Timing): T
   } catch {
     return defaults;
   }
+}
+
+/** The deadline in whole days for the settings page (72 hours -> 3). */
+export function deadlineDays(hours: number): number {
+  return Math.min(DEADLINE_DAYS_LIMITS.max, Math.max(DEADLINE_DAYS_LIMITS.min, Math.round(hours / 24)));
+}
+
+/** Are any of the advanced timing settings different from the defaults? */
+export function advancedTimingChanged(t: Timing, defaults: Timing): boolean {
+  const same = (a: Range, b: Range) => a.min === b.min && a.max === b.max;
+  return (
+    !same(t.introDelaySec, defaults.introDelaySec) ||
+    !same(t.quietMin, defaults.quietMin) ||
+    !same(t.gapSec, defaults.gapSec) ||
+    t.reminderAfterHours !== defaults.reminderAfterHours
+  );
 }

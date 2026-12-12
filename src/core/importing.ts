@@ -2,11 +2,13 @@
 // Two kinds: the blacklist (CSV or JSON) and the settings (JSON).
 import { isBlacklistKind, normalizeBlacklistValue, type BlacklistKind } from "./blacklist.ts";
 import { parseCsv, unprotect } from "./csv.ts";
-import { validateFormFields, type FormField } from "./form.ts";
-import { validateTexts, type GroupTexts } from "./texts.ts";
+import { upgradeLegacyForm, validateFormFields, type FormField } from "./form.ts";
+import { upgradeLegacyTexts, validateTexts, type GroupTexts } from "./texts.ts";
 import { validateTiming, type Timing } from "./timing.ts";
 
 export const SETTINGS_FORMAT = "bawwab-settings";
+/** 2: forms have a Name field type. */
+export const SETTINGS_VERSION = 2;
 export const BLACKLIST_FORMAT = "bawwab-blacklist";
 export const BLACKLIST_CSV_HEADER = ["kind", "value", "group_jid", "reason", "added_at"] as const;
 const GROUP_JID = /^\d+(-\d+)?@g\.us$/;
@@ -77,6 +79,7 @@ function parseSettings(v: Record<string, unknown>): ImportFile {
   const skipped: string[] = [];
   const groups: ImportedGroup[] = [];
   const list = Array.isArray(v.groups) ? v.groups : [];
+  const legacy = typeof v.version !== "number" || v.version < SETTINGS_VERSION;
   list.forEach((g: unknown, i) => {
     const where = `Group ${i + 1}`;
     if (!g || typeof g !== "object") return void skipped.push(`${where}: not an object`);
@@ -85,7 +88,9 @@ function parseSettings(v: Record<string, unknown>): ImportFile {
     const name = typeof o.name === "string" ? o.name.trim().slice(0, 100) : "";
     if (!name) return void skipped.push(`${where}: no name`);
     const formRows = Array.isArray(o.form) ? (o.form as { id?: string; label?: string; type?: string }[]) : [];
-    const form = validateFormFields(formRows.map((f) => ({ id: f?.id, label: String(f?.label ?? ""), type: String(f?.type ?? "") })));
+    const rows = formRows.map((f) => ({ id: f?.id, label: String(f?.label ?? ""), type: String(f?.type ?? "") }));
+    // Files from before version 2 used "the first Text field is the name".
+    const form = validateFormFields(legacy ? (upgradeLegacyForm(rows as FormField[]) as typeof rows) : rows);
     if (!form.ok) return void skipped.push(`${where}: form fields: ${form.error}`);
     const t = (o.texts ?? {}) as Record<string, unknown>;
     const opt = (x: unknown) => ({ on: !!(x as { on?: unknown })?.on, text: String((x as { text?: unknown })?.text ?? "") });
@@ -99,7 +104,7 @@ function parseSettings(v: Record<string, unknown>): ImportFile {
       expired: opt(t.expired),
     });
     if (!texts.ok) return void skipped.push(`${where}: messages: ${texts.error}`);
-    groups.push({ jid: o.jid, enabled: !!o.enabled, name, form: form.fields, texts: texts.texts });
+    groups.push({ jid: o.jid, enabled: !!o.enabled, name, form: form.fields, texts: legacy ? upgradeLegacyTexts(texts.texts) : texts.texts });
   });
   let timing: Timing | undefined;
   if (v.timing && typeof v.timing === "object") {

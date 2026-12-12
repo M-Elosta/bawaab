@@ -24,7 +24,7 @@ async function reviewing(t = setup(), text = GOOD) {
 
 describe("form fields (pure)", () => {
   const fields = [
-    { id: "full_name", label: "Full name", type: "text" as const },
+    { id: "full_name", label: "Full name", type: "name" as const },
     { id: "major", label: "Major (as on your ID card)", type: "text" as const },
     { id: "aid", label: "Andrew ID", type: "andrew_id" as const },
     { id: "class", label: "Class of", type: "year" as const },
@@ -46,7 +46,7 @@ describe("form fields (pure)", () => {
     expect(redactNumbers("ID 1002475325 and ٥٥٥١٢٣٤٥, year 2027, a123456")).toBe("ID [number removed] and [number removed], year 2027, a123456");
   });
 
-  it("later messages replace earlier answers; the first text field is the name", () => {
+  it("later messages replace earlier answers; the Name field gives the name", () => {
     const answers = readConversation(["Andrew ID: one1", "Andrew ID: two2\nFull name: Sara"], fields, 2026);
     expect(answers).toEqual({ aid: "two2", full_name: "Sara" });
     expect(primaryValues(answers, fields)).toEqual({ name: "Sara", andrewId: "two2", gradYear: null });
@@ -81,8 +81,8 @@ describe("timing (pure)", () => {
     expect(r.ok).toBe(false);
     const errors = (r as { errors: string[] }).errors.join(" | ");
     expect(errors).toContain("Gap between outgoing messages (seconds): \"from\" can't be more than \"to\".");
-    expect(errors).toContain("Number of reminders: must be between 0 and 3.");
-    expect(errors).toContain("Daily message cap: enter a whole number.");
+    expect(errors).toContain("Reminders: must be between 0 and 3.");
+    expect(errors).toContain("Messages a day: enter a whole number.");
     expect(validateTiming({ ...good, reminderAfterHours: "36", reminderCount: "2" }).ok).toBe(false); // 72h of reminders = deadline
   });
 
@@ -98,7 +98,7 @@ describe("settings pages for timing and form fields", () => {
   it("the user saves timing; invalid timing shows every problem and saves nothing", async () => {
     const t = setup();
     const web = t.web("user");
-    const page = await (await web.request("/settings")).text();
+    const page = await (await web.request("/settings/timing")).text();
     expect(page).toContain('name="quietMin_min" type="number" min="1" max="60" value="2"');
     const bad = await web.request("/settings/timing", { method: "POST", headers: FORM_POST, body: "quietMin_min=5&quietMin_max=3" });
     expect(bad.status).toBe(400);
@@ -171,7 +171,7 @@ describe("editing applicant fields", () => {
     const page = await (await t.web().request(`/applications/${id}`)).text();
     expect(page).toContain('<li class="out">');
     expect(page).toContain('<li class="in">');
-    expect(page).toMatch(/Applicant, \d{4}-\d\d-\d\d \d\d:\d\d/);
+    expect(page).toMatch(/Applicant \(untrusted\), \d{4}-\d\d-\d\d \d\d:\d\d/);
   });
 });
 

@@ -2,7 +2,8 @@
 import Database from "better-sqlite3";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { redactNumbers } from "../core/form.ts";
+import { redactNumbers, upgradeLegacyForm, type FormField } from "../core/form.ts";
+import { parseStoredTexts, upgradeLegacyTexts } from "../core/texts.ts";
 
 export type DB = Database.Database;
 
@@ -24,6 +25,30 @@ export function openDb(path: string): DB {
   }
   return db;
 }
+
+/**
+ * Data changes that SQL can't do well (JSON columns), run right after the .sql file
+ * with the same number, in the same transaction.
+ */
+const CODE_STEPS: Record<number, (db: DB) => void> = {
+  6: (db) => {
+    const rows = db.prepare("SELECT jid, form_json, texts_json FROM groups").all() as { jid: string; form_json: string | null; texts_json: string | null }[];
+    const update = db.prepare("UPDATE groups SET form_json = ?, texts_json = ? WHERE jid = ?");
+    for (const r of rows) {
+      let form = r.form_json;
+      if (form) {
+        try {
+          const list = JSON.parse(form) as FormField[];
+          if (Array.isArray(list)) form = JSON.stringify(upgradeLegacyForm(list));
+        } catch {
+          // Unreadable: leave it; the app falls back to the default form.
+        }
+      }
+      const texts = r.texts_json ? JSON.stringify(upgradeLegacyTexts(parseStoredTexts(r.texts_json))) : null;
+      update.run(form, texts, r.jid);
+    }
+  },
+};
 
 /**
  * Apply numbered .sql files (001_x.sql, 002_y.sql ...) that haven't run yet, in order.
@@ -48,6 +73,7 @@ export function migrate(db: DB, dir = MIGRATIONS_DIR): number {
       const sql = readFileSync(join(dir, file), "utf8");
       db.transaction(() => {
         db.exec(sql);
+        CODE_STEPS[number]?.(db);
         const broken = db.pragma("foreign_key_check") as unknown[];
         if (broken.length > 0) throw new Error(`Migration ${file} broke ${broken.length} foreign key(s)`);
         db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(

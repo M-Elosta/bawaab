@@ -43,7 +43,7 @@ describe("parseReply", () => {
   });
 
   it("treats wrong labels as missing", () => {
-    const r = parseReply("Full name: Ahmed\nStudent number: aali\nClass: 2027", YEAR);
+    const r = parseReply("Called: Ahmed\nStudent number: aali\nClass: 2027", YEAR);
     expect(r.problems).toEqual(["name", "andrewId", "gradYear"]);
     expect(r.labeled).toEqual([]);
   });

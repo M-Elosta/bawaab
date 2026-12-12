@@ -2,6 +2,7 @@
 import { html } from "hono/html";
 import type { ImportedBlacklistEntry, ImportedGroup } from "../core/importing.ts";
 import { layout, message, type PageContext } from "./views.ts";
+import { settingsTabs } from "./views-admin.ts";
 
 type Html = ReturnType<typeof html>;
 
@@ -9,7 +10,8 @@ export function exportPage(ctx: PageContext, d: { notice?: string | undefined; e
   return layout(
     "Export and import",
     ctx,
-    html`<h1>Export and import</h1>
+    html`<h1>Settings: Export and import</h1>
+${settingsTabs("data")}
 ${message(d.notice, d.error)}
 <p>Use these to move Bawwab to a new server: export here, import on the new one.</p>
 <h2>Export</h2>
@@ -20,7 +22,7 @@ ${message(d.notice, d.error)}
   <li><a href="/export/decisions">Decisions as CSV</a> (contains personal data, see the next page)</li>
 </ul>
 <p><small>Applications and conversations are not part of a normal export. The WhatsApp login is never exported: link the new server with a fresh QR code.</small></p>
-<h2>Import</h2>
+<h2 id="import">Import</h2>
 <form method="post" action="/import" enctype="multipart/form-data">
   <label for="file">A blacklist (CSV or JSON) or settings (JSON) file exported from Bawwab</label>
   <input id="file" name="file" type="file" accept=".csv,.json,text/csv,application/json" required>

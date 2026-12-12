@@ -3,10 +3,11 @@
 // SAFETY: every value goes through Hono's `html` template, which escapes it.
 // Never use `raw()` on anything that came from an applicant.
 // Text that people typed gets dir="auto", so Arabic shows right to left.
-import { html } from "hono/html";
+import { html, raw } from "hono/html";
 import type { LinkState } from "../bot/whatsapp.ts";
 import type { BlacklistEntry } from "../core/blacklist.ts";
-import { ACTOR_LABELS, STATE_LABELS, STATES, type DashboardAction, type Role, type State } from "../core/states.ts";
+import { ACTOR_LABELS, isOpen, STATE_LABELS, STATES, type DashboardAction, type Role, type State } from "../core/states.ts";
+import type { HistoryLine } from "../core/history.ts";
 import { formatLocal } from "../core/time.ts";
 import type { FormField } from "../core/form.ts";
 import { WIPED, type AppEvent, type Application, type FieldEdit, type StoredMessage } from "../db/queries.ts";
@@ -49,7 +50,7 @@ caption { text-align: start; font-weight: bold; padding: .4rem 0; }
 nav.tabs ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 nav.tabs a { display: inline-block; padding: .3rem .6rem; border: 1px solid #999; border-radius: .3rem; text-decoration: none; color: #1a1a1a; background: #fff; }
 nav.tabs a[aria-current="page"] { background: #0d3b2e; color: #fff; }
-.untrusted { border: 2px dashed #b00020; padding: .5rem; background: #fff5f5; }
+.untrusted { border: 2px dashed #b00020; padding: .5rem; background: #fff5f5; margin-top: 1.2rem; }
 .untrusted h2 { margin-top: 0; font-size: 1rem; color: #b00020; }
 .untrusted pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-family: inherit; }
 .notice { padding: .6rem; border-inline-start: 4px solid #0d3b2e; background: #e8f3ef; }
@@ -71,8 +72,15 @@ ol.thread li.out { align-self: flex-end; background: #e8f3ef; }
 ol.thread .meta { font-size: .8rem; color: #555; }
 ol.thread pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .2rem 0 0; font-family: inherit; }
 .source { font-size: .85rem; color: #555; display: block; }
-.markers { font-size: .9rem; padding: .4rem .6rem; background: #fff4e0; border: 1px solid #e0b060; }
-.ut .mk { font-size: .75rem; color: #8a5a00; font-family: ui-monospace, monospace; }
+.markers { font-size: .75rem; color: #888; margin: 0 0 .5rem; }
+.ut .mk { font-size: .65rem; color: #999; font-family: ui-monospace, monospace; }
+ol.thread li.in { border: 2px dashed #b00020; background: #fff5f5; }
+ol.thread li.in .meta { color: #b00020; }
+.tag { display: inline-block; font-size: .8rem; font-weight: normal; padding: 0 .45rem; border-radius: 1em; background: #fff4e0; border: 1px solid #e0b060; }
+p.sentence input { width: 5rem; display: inline-block; }
+ul.types { font-size: .9rem; color: #333; padding-inline-start: 1.2rem; }
+ol.history { padding-inline-start: 1.4rem; }
+ol.history .detail { color: #444; }
 .ut pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .1rem 0; font-family: inherit; }
 pre.preview { white-space: pre-wrap; background: #fff; border: 1px solid #ccc; padding: .5rem; font-family: inherit; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -108,7 +116,7 @@ export function layout(title: string, ctx: PageContext, body: Html, opts: { refr
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshSeconds}">` : ""}
 <title>${pageTitle(title, ctx.waiting)}</title>
-<style>${CSS}</style>
+<style>${raw(CSS)}</style>
 </head>
 <body>
 <header>
@@ -248,6 +256,7 @@ export function homePage(
   };
   const count = (t: Tab) => TABS[t].states.reduce((n, s) => n + data.counts[s], 0);
   const bulk = data.tab === "review" && data.canBulkApprove && data.applications.length > 0;
+  const done = data.tab === "done";
   return layout(
     `${TABS[data.tab].label} applications`,
     ctx,
@@ -290,7 +299,9 @@ ${
   <caption>${TABS[data.tab].label}${data.group ? `, ${groupName(data.group)}` : ""} (${data.applications.length})</caption>
   <thead><tr>
     ${bulk ? html`<th scope="col">Select</th>` : ""}
-    <th scope="col">Applicant</th><th scope="col">Group</th><th scope="col">Phone</th><th scope="col">Requested at</th><th scope="col">State</th>
+    <th scope="col">Applicant</th><th scope="col">Group</th><th scope="col">Phone</th><th scope="col">Requested</th><th scope="col">Replied</th>
+    <th scope="col">${done ? "Decided" : "Waiting since"}</th>
+    ${done ? html`<th scope="col">Outcome</th>` : data.tab === "human" ? html`<th scope="col">Reason</th>` : ""}
   </tr></thead>
   <tbody>${data.applications.map(
     (a) => html`<tr>
@@ -299,7 +310,9 @@ ${
     <td dir="auto">${groupName(a.groupJid)}</td>
     <td>${a.phone ? `+${a.phone}` : "unknown"}</td>
     <td>${formatLocal(a.requestedAt, ctx.tz)}</td>
-    <td>${STATE_LABELS[a.state]}${a.state === "NEEDS_HUMAN" && a.humanReason ? html`: <span dir="auto">${a.humanReason}</span>` : ""}</td>
+    <td>${a.repliedAt ? formatLocal(a.repliedAt, ctx.tz) : "No"}</td>
+    <td>${formatLocal(done ? (a.decidedAt ?? a.stateSince) : a.stateSince, ctx.tz)}</td>
+    ${done ? html`<td>${STATE_LABELS[a.state]}</td>` : data.tab === "human" ? html`<td dir="auto">${a.humanReason ?? ""}</td>` : ""}
   </tr>`,
   )}</tbody>
 </table></div>
@@ -321,7 +334,7 @@ export function applicationPage(
   data: {
     app: Application;
     groupName: string;
-    events: AppEvent[];
+    history: HistoryLine[];
     messages: StoredMessage[];
     fields: FormField[];
     edits: FieldEdit[];
@@ -336,6 +349,12 @@ export function applicationPage(
   const { app } = data;
   const t = (iso: string | null) => (iso ? formatLocal(iso, ctx.tz) : "not yet");
   const noteRequired = ctx.role === "agent";
+  const open = isOpen(app.state);
+  const sourceText = (id: string) => {
+    const source = app.answerSources[id];
+    if (app.answers[id] === undefined) return "Source: not found in their messages";
+    return source?.from === "edit" ? `Source: edited by ${ACTOR_LABELS[source.actor]}, ${formatLocal(source.at, ctx.tz)}` : "Source: read from their messages";
+  };
   return layout(
     applicantLabel(app),
     ctx,
@@ -381,14 +400,15 @@ ${
 }
 </section>
 
-<section class="untrusted" aria-labelledby="conversation">
-  <h2 id="conversation">Conversation (typed by the applicant: untrusted)</h2>
+<section aria-labelledby="conversation">
+  <h2 id="conversation">Conversation</h2>
+  <p><small>Messages from the applicant are untrusted: each one sits in a dashed box between markers. Messages from the bot are not marked.</small></p>
   ${
     data.messages.length === 0
       ? html`<p>(no messages yet)</p>`
       : html`<ol class="thread">${data.messages.map(
           (m) => html`<li class="${m.direction}">
-    <span class="meta">${m.direction === "in" ? "Applicant" : "Bot"}, ${formatLocal(m.at, ctx.tz)}</span>
+    <span class="meta">${m.direction === "in" ? "Applicant (untrusted)" : "Bot"}, ${formatLocal(m.at, ctx.tz)}</span>
     ${m.direction === "in" ? utBlock(ctx, m.text) : html`<pre dir="auto">${m.text}</pre>`}
   </li>`,
         )}</ol>`
@@ -397,23 +417,23 @@ ${
 
 <section class="untrusted" aria-labelledby="read-fields">
   <h2 id="read-fields">Fields read from their messages (untrusted)</h2>
-  <form method="post" action="/applications/${app.id}/fields">
+  ${
+    open
+      ? html`<form method="post" action="/applications/${app.id}/fields">
     ${data.fields.map((f) => {
       const value = app.answers[f.id];
-      const source = app.answerSources[f.id];
-      const where =
-        value === undefined
-          ? "Source: not found in their messages"
-          : source?.from === "edit"
-            ? `Source: edited by ${ACTOR_LABELS[source.actor]}, ${formatLocal(source.at, ctx.tz)}`
-            : "Source: read from their messages";
       return html`<label for="f-${f.id}">${f.label}</label>
     <div class="ut"><span class="mk">⟦${ctx.marker ?? ""}⟧ start</span> <input id="f-${f.id}" name="f_${f.id}" value="${stripMarkers(String(value ?? ""))}" maxlength="200" dir="auto"> <span class="mk">⟦${ctx.marker ?? ""}⟧ end</span></div>
-    <span class="source">${where}</span>`;
+    <span class="source">${sourceText(f.id)}</span>`;
     })}
     <p><button type="submit">Save fields</button></p>
     <p><small>Fix a field if their messages say something the bot didn't read. Their messages themselves can't be changed.</small></p>
-  </form>
+  </form>`
+      : html`<dl class="fields">${data.fields.map(
+          (f) => html`<dt>${f.label}</dt><dd>${app.answers[f.id] === undefined ? html`<em>empty</em>` : ut(ctx, app.answers[f.id])}<span class="source">${sourceText(f.id)}</span></dd>`,
+        )}</dl>
+  <p><small>This application is closed, so its fields can't be changed.</small></p>`
+  }
   ${
     data.edits.length
       ? html`<h3>Field edits</h3>
@@ -457,10 +477,9 @@ ${
 </section>
 
 <details>
-<summary>History (${data.events.length})</summary>
-<ol>${data.events.map(
-  (e) =>
-    html`<li>${formatLocal(e.at, ctx.tz)}: <strong>${e.action}</strong> by ${ACTOR_LABELS[e.actor]}${e.detail ? html`: <span dir="auto">${e.detail}</span>` : ""}</li>`,
+<summary>History (${data.history.length})</summary>
+<ol class="history">${data.history.map(
+  (h) => html`<li>${formatLocal(h.at, ctx.tz)}: ${h.text}${h.detail ? html`<span class="detail">: <span dir="auto">${h.detail}</span></span>` : ""}</li>`,
 )}</ol>
 </details>`,
   );
@@ -582,6 +601,11 @@ export function blacklistPage(
     html`<h1>Blacklist</h1>
 ${message(data.notice, data.error)}
 <p>People on this list are rejected automatically, without a message.</p>
+${
+  canEdit
+    ? html`<p>Export the blacklist as <a href="/export/blacklist.csv">CSV</a> or <a href="/export/blacklist.json">JSON</a>, or <a href="/export#import">import a blacklist file</a>.</p>`
+    : ""
+}
 ${
       data.entries.length === 0
         ? html`<p>The blacklist is empty.</p>`

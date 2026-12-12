@@ -150,7 +150,7 @@ describe("export", () => {
     const json = JSON.parse(await (await web.request("/export/blacklist.json")).text());
     expect(json.entries).toHaveLength(2);
     const settings = JSON.parse(await (await web.request("/export/settings.json")).text());
-    expect(settings).toMatchObject({ format: "bawwab-settings", version: 1, agentMayReject: false });
+    expect(settings).toMatchObject({ format: "bawwab-settings", version: 2, agentMayReject: false });
     expect(settings.groups[0]).toMatchObject({ jid: GROUP, enabled: true, name: "Test Group" });
     expect((await t.web("agent").request("/export/settings.json")).status).toBe(403);
   });

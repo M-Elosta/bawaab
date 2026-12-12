@@ -8,7 +8,7 @@ import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
 import { localYear } from "../core/time.ts";
 import { TransitionError, type AnswerSource, type Application, type ApplicationUpdate, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
-import { DEFAULT_TEXTS, renderText, type GroupTexts } from "../core/texts.ts";
+import { DEFAULT_TEXTS, renderText, formatDeadline, type GroupTexts } from "../core/texts.ts";
 import {
   normalizeJid,
   phoneFromPnJid,
@@ -82,11 +82,16 @@ export class Bot {
     return this.deps.settings.groups.isEnabled(groupJid);
   }
 
-  /** A group's message, with {GROUP_NAME} and {FORM} filled in. */
+  /** A group's message, with {GROUP_NAME}, {FORM} and {DEADLINE} filled in. */
   groupText(groupJid: string, pickText: (t: GroupTexts) => string): string {
-    const group = this.deps.settings.groups.get(groupJid);
+    const { settings } = this.deps;
+    const group = settings.groups.get(groupJid);
     const texts = group?.texts ?? DEFAULT_TEXTS;
-    return renderText(pickText(texts), { groupName: group?.name ?? "our group", form: renderForm(this.deps.settings.groups.formFor(groupJid)) });
+    return renderText(pickText(texts), {
+      groupName: group?.name ?? "our group",
+      form: renderForm(settings.groups.formFor(groupJid)),
+      deadline: formatDeadline(settings.timing().replyDeadlineHours),
+    });
   }
 
   /** The approved / rejected / expired message for this application, if its group sends one. */
@@ -242,6 +247,7 @@ export class Bot {
     for (const app of apps) {
       if (!app.phone && phone) repo.updateApplication(app.id, { phone });
       repo.addMessage(app.id, "in", stored);
+      repo.addEvent(app.id, "bot", "reply_received", null);
 
       if (app.state === "WAITING_REPLY") {
         repo.updateApplication(app.id, { quietUntil, ...(app.repliedAt ? {} : { repliedAt: repo.now().toISOString() }) });
