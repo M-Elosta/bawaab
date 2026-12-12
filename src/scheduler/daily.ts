@@ -1,9 +1,10 @@
 // The daily job (after Fajr) and the minute ticker that starts it.
 import type { Bot, ReconcileResult } from "../bot/handlers.ts";
-import { reminderMessage, summaryMessage } from "../bot/messages.ts";
+import { summaryMessage } from "../bot/messages.ts";
 import { MAX_SEND_ATTEMPTS } from "../bot/outbox.ts";
 import { phoneToJid, type WhatsApp } from "../bot/whatsapp.ts";
 import type { Config } from "../config.ts";
+import type { BotSettings } from "../settings.ts";
 import { isExpired, isReminderDue } from "../core/deadlines.ts";
 import { addDays, addHours, formatLocal, localDate } from "../core/time.ts";
 import type { Repo } from "../db/queries.ts";
@@ -11,6 +12,7 @@ import type { Logger } from "../logger.ts";
 import { fajrTime, shouldRunDaily } from "./fajr.ts";
 
 export interface DailyDeps {
+  settings: BotSettings;
   repo: Repo;
   bot: Bot;
   wa: WhatsApp;
@@ -36,36 +38,47 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
   // 1. Reconcile with WhatsApp's pending request list.
   const reconcile = await bot.reconcile();
 
-  // 2. Blacklist sweep: reject open applications that now match the blacklist.
+  // 2. Blacklist sweep: reject open applications (in enabled groups) that now match the blacklist.
   let blacklisted = 0;
   for (const app of repo.listOpenApplications()) {
-    const entry = repo.findBlacklisted({ phone: app.phone, andrewId: app.andrewId });
+    if (!deps.settings.groups.isEnabled(app.groupJid)) continue;
+    const entry = repo.findBlacklisted({ phone: app.phone, andrewId: app.andrewId, groupJid: app.groupJid });
     if (!entry) continue;
     const result = await bot.decide(app.id, "reject", "REJECTED", {
       actor: "bot",
       action: "blacklisted",
-      detail: `Matches the blacklist (${entry.kind} ${entry.value}). Rejected without a message.`,
+      detail: `Matches a blacklisted ${entry.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
     });
     if (result.ok) blacklisted++;
   }
 
-  // 3. Reminders.
+  // 3. Reminders, only for enabled groups (each in its group's words).
+  //    One private chat: if the same person has an earlier application still waiting, its reminder covers this one.
   let reminders = 0;
+  const timing = deps.settings.timing();
+  const enabled = (jid: string) => deps.settings.groups.isEnabled(jid);
   for (const app of repo.listApplications("WAITING_REPLY")) {
-    if (!isReminderDue(app, now, config.REMINDER_AFTER_HOURS) || repo.hasUnsent(app.id, "reminder")) continue;
-    repo.enqueue({ kind: "reminder", toJid: app.requesterJid, body: reminderMessage(config.GROUP_NAME), applicationId: app.id });
+    if (!enabled(app.groupJid)) continue;
+    if (!isReminderDue(app, now, timing.reminderAfterHours, timing.reminderCount) || repo.hasUnsent(app.id, "reminder")) continue;
+    const earlier = repo.findOpenApplications([app.requesterJid]).some((a) => a.id < app.id && a.state === "WAITING_REPLY");
+    if (earlier) continue;
+    repo.enqueue({ kind: "reminder", toJid: app.requesterJid, body: bot.groupText(app.groupJid, (t) => t.reminder), applicationId: app.id });
     repo.addEvent(app.id, "bot", "reminder_queued", "Reminder queued");
     reminders++;
   }
 
-  // 4. Expire: no reply by the deadline -> reject in WhatsApp (no message), state EXPIRED.
+  // 4. Expire: no reply by the deadline -> reject in WhatsApp, state EXPIRED, and the
+  //    group's "expired" message if it's on. Only for enabled groups.
   let expired = 0;
   for (const app of repo.listApplications("WAITING_REPLY")) {
-    if (!isExpired(app, now, config.REPLY_DEADLINE_HOURS)) continue;
+    if (!enabled(app.groupJid)) continue;
+    const deadline = timing.replyDeadlineHours;
+    if (!isExpired(app, now, deadline)) continue;
     const result = await bot.decide(app.id, "reject", "EXPIRED", {
       actor: "bot",
       action: "expired",
-      detail: `No reply within ${config.REPLY_DEADLINE_HOURS} hours of the intro`,
+      detail: `No reply within ${deadline} hours of the intro`,
+      message: bot.decisionMessage(app, "expired") ?? null,
     });
     if (result.ok) expired++;
   }
@@ -82,7 +95,7 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
     {
       newCount: repo.countRequestedSince(lastRunAt),
       needReview: counts.NEEDS_REVIEW,
-      flagged: counts.FLAGGED,
+      needHuman: counts.NEEDS_HUMAN,
       expired,
       waitingForCap: capHitSinceLastRun ? repo.countUnsent(MAX_SEND_ATTEMPTS) : 0,
       failedMessages: repo.countFailed(MAX_SEND_ATTEMPTS),

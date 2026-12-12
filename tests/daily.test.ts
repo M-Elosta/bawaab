@@ -47,7 +47,7 @@ async function withWaitingApplication(start: string) {
   t.wa.pending.push({ jid: LID });
   await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
   await t.flush(); // intro sent "now"
-  const scheduler = new DailyScheduler({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+  const scheduler = new DailyScheduler({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
   const app = () => t.repo.listApplications().find((a) => a.requesterJid === LID)!;
   return { t, scheduler, app };
 }
@@ -102,23 +102,23 @@ describe("reminder and expiry timing", () => {
     const { t, app } = await withWaitingApplication(INTRO);
 
     t.setNow("2026-12-11T02:00:00.000Z"); // 11h after intro
-    let r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    let r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.reminders).toBe(0);
 
     t.setNow("2026-12-12T02:00:00.000Z"); // 35h after intro
-    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.reminders).toBe(1);
     await t.flush();
     expect(app().reminderSentAt).toBe("2026-12-12T02:00:00.000Z");
     expect(t.wa.sent.some((m) => m.text.startsWith("Assalamu alaikum, a quick reminder"))).toBe(true);
 
     t.setNow("2026-12-13T02:00:00.000Z"); // 59h: no second reminder, not expired yet
-    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r).toMatchObject({ reminders: 0, expired: 0 });
     expect(app().state).toBe("WAITING_REPLY");
 
     t.setNow("2026-12-14T02:00:00.000Z"); // 83h: expired
-    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.expired).toBe(1);
     expect(app()).toMatchObject({ state: "EXPIRED", decidedBy: "bot" });
     expect(t.wa.updates.at(-1)).toMatchObject({ requesterJid: LID, action: "reject" });
@@ -126,19 +126,24 @@ describe("reminder and expiry timing", () => {
 
   it("expires at exactly 72h, not before", async () => {
     const { t, app } = await withWaitingApplication(INTRO);
-    t.setNow(new Date(new Date(INTRO).getTime() + 72 * HOUR - 60_000).toISOString());
-    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    const sent = new Date(app().introSentAt!).getTime(); // the intro went out after its random delay
+    t.setNow(new Date(sent + 72 * HOUR - 60_000).toISOString());
+    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("WAITING_REPLY");
-    t.setNow(new Date(new Date(INTRO).getTime() + 72 * HOUR).toISOString());
-    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    t.setNow(new Date(sent + 72 * HOUR).toISOString());
+    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("EXPIRED");
   });
 
-  it("never expires someone who replied (NEEDS_REVIEW) or was flagged", async () => {
+  it("never expires someone who replied (NEEDS_REVIEW), or who wrote and is in their quiet period", async () => {
     const { t, app } = await withWaitingApplication(INTRO);
-    await t.bot.handleText({ fromJid: LID, text: "Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027" });
+    await t.bot.handleText({ fromJid: LID, text: "one moment" });
+    t.setNow("2026-12-20T02:00:00.000Z");
+    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+    expect(app().state).toBe("WAITING_REPLY");
+    await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027");
     t.setNow("2026-12-30T02:00:00.000Z");
-    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("NEEDS_REVIEW");
   });
 
@@ -148,7 +153,7 @@ describe("reminder and expiry timing", () => {
     t.wa.connected = false; // intro stuck in the outbox
     t.setNow("2026-12-20T02:00:00.000Z");
     t.wa.connected = true;
-    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.expired).toBe(0);
   });
 });
@@ -158,7 +163,7 @@ describe("other daily steps", () => {
     const { t, app } = await withWaitingApplication("2026-12-11T02:00:00.000Z");
     t.repo.updateApplication(app().id, { andrewId: "bad1" });
     t.repo.addBlacklist("andrew_id", "bad1", "added later");
-    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.blacklisted).toBe(1);
     expect(app().state).toBe("REJECTED");
   });
@@ -170,17 +175,17 @@ describe("other daily steps", () => {
     t.repo.transition(id, "CANCELLED", { actor: "whatsapp", action: "withdrawn" });
     t.wa.pending = []; // withdrawn: no longer pending in WhatsApp
     t.setNow("2026-12-20T02:00:00.000Z");
-    expect((await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger })).wiped).toBe(0);
+    expect((await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger })).wiped).toBe(0);
     t.setNow("2027-01-01T02:00:00.000Z");
-    expect((await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger })).wiped).toBe(1);
+    expect((await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger })).wiped).toBe(1);
     expect(t.repo.getApplication(id)).toMatchObject({ name: null, rawReply: null, state: "CANCELLED" });
   });
 
   it("queues a summary to the admin with the dashboard link", async () => {
     const { t } = await withWaitingApplication("2026-12-11T02:00:00.000Z");
     t.wa.sent = [];
-    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
-    expect(r.summary).toBe("Bawwab: 1 new, 0 need review, 0 flagged, 0 expired. https://bawwab.example.ts.net");
+    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+    expect(r.summary).toBe("Bawwab: 1 new, 0 need review, 0 need a human, 0 expired. https://bawwab.example.ts.net");
     await t.flush();
     expect(t.wa.sent).toEqual([{ to: "97499999999@s.whatsapp.net", text: r.summary }]);
   });
@@ -191,7 +196,7 @@ describe("other daily steps", () => {
     t.repo.enqueue({ kind: "summary", toJid: "2@s.whatsapp.net", body: "b", applicationId: null });
     await t.flush(); // sends 1, then capped
     expect(t.repo.getMeta("cap_hit_on")).toBe(localDate(t.clock.now));
-    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, logger: t.logger });
+    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.summary).toContain("waiting because the daily sending limit was reached");
   });
 });

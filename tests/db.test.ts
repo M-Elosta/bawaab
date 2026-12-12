@@ -18,8 +18,9 @@ const G = "120363000000000000@g.us";
 describe("migrations", () => {
   it("applies once and records the version", () => {
     const { repo } = setup();
-    expect(repo.getMeta("schema_version")).toBe("1");
-    expect(migrate(repo.db)).toBe(1); // second run does nothing
+    const latest = repo.getMeta("schema_version");
+    expect(Number(latest)).toBeGreaterThanOrEqual(4);
+    expect(migrate(repo.db)).toBe(Number(latest)); // second run does nothing
   });
 
   it("applies new numbered files in order, skipping ones already applied", () => {
@@ -72,20 +73,20 @@ describe("applications", () => {
     const reviewed = repo.transition(app.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", fields: { name: "Ahmed" } });
     expect(reviewed.name).toBe("Ahmed");
     expect(reviewed.decidedAt).toBeNull();
-    const approved = repo.transition(app.id, "APPROVED", { actor: "claude", action: "approved", detail: "Directory match" });
-    expect(approved.decidedBy).toBe("claude");
+    const approved = repo.transition(app.id, "APPROVED", { actor: "agent", action: "approved", detail: "Directory match" });
+    expect(approved.decidedBy).toBe("agent");
     expect(approved.decidedAt).toBe("2026-12-01T00:01:00.000Z");
     expect(repo.listEvents(app.id).map((e) => [e.actor, e.action])).toEqual([
       ["bot", "requested"],
       ["bot", "replied"],
-      ["claude", "approved"],
+      ["agent", "approved"],
     ]);
   });
 
   it("refuses forbidden transitions and changes nothing", () => {
     const { repo } = setup();
     const app = repo.createApplication({ groupJid: G, requesterJid: "111@lid", state: "WAITING_REPLY", actor: "bot" });
-    expect(() => repo.transition(app.id, "FLAGGED", { actor: "mo", action: "flagged", fields: { note: "x" } })).toThrow(TransitionError);
+    expect(() => repo.transition(app.id, "NEEDS_HUMAN", { actor: "user", action: "flagged", fields: { note: "x" } })).toThrow(TransitionError);
     expect(repo.getApplication(app.id)?.state).toBe("WAITING_REPLY");
     expect(repo.getApplication(app.id)?.note).toBeNull();
   });
@@ -109,11 +110,11 @@ describe("applications", () => {
     const { repo, advance } = setup();
     const closed = repo.createApplication({ groupJid: G, requesterJid: "1@lid", phone: "97411111111", state: "WAITING_REPLY", actor: "bot" });
     repo.transition(closed.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", fields: { name: "A", andrewId: "aa", gradYear: 2027, rawReply: "raw" } });
-    repo.transition(closed.id, "REJECTED", { actor: "mo", action: "rejected", detail: "note about 97411111111", fields: { note: "secret note" } });
+    repo.transition(closed.id, "REJECTED", { actor: "user", action: "rejected", detail: "note about 97411111111", fields: { note: "secret note" } });
     repo.addBlacklist("phone", "97411111111", "spam");
     const approved = repo.createApplication({ groupJid: G, requesterJid: "2@lid", phone: "97422222222", state: "WAITING_REPLY", actor: "bot" });
     repo.transition(approved.id, "NEEDS_REVIEW", { actor: "bot", action: "replied", fields: { name: "B" } });
-    repo.transition(approved.id, "APPROVED", { actor: "mo", action: "approved" });
+    repo.transition(approved.id, "APPROVED", { actor: "user", action: "approved" });
     advance(31 * 86_400_000);
     const cutoff = new Date(repo.now().getTime() - 30 * 86_400_000).toISOString();
     expect(repo.wipeClosedBefore(cutoff)).toBe(1);
@@ -158,5 +159,46 @@ describe("outbox table", () => {
     repo.markSent(a);
     expect(repo.nextUnsent(5)?.toJid).toBe("2@lid");
     expect(repo.countSentSince("2026-12-01T00:00:00.000Z")).toBe(1);
+  });
+});
+
+describe("migration 002 on existing data", () => {
+  it("renames FLAGGED to NEEDS_HUMAN and mo/claude to user/agent, keeping everything else", async () => {
+    const { copyFileSync, mkdtempSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const migrations = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "db", "migrations");
+    // A database as it was before M10: only migration 001.
+    const only001 = mkdtempSync(join(tmpdir(), "mig1-"));
+    copyFileSync(join(migrations, "001_init.sql"), join(only001, "001_init.sql"));
+    const db = new Database(":memory:");
+    db.pragma("foreign_keys = ON");
+    migrate(db, only001);
+    db.exec(`
+      INSERT INTO applications (id, group_jid, requester_jid, state, requested_at, decided_by, note, name)
+        VALUES (1, 'g@g.us', 'a@lid', 'FLAGGED', '2026-12-01T00:00:00.000Z', NULL, 'not in directory', 'Ahmed'),
+               (2, 'g@g.us', 'b@lid', 'APPROVED', '2026-12-01T00:00:00.000Z', 'claude', NULL, NULL),
+               (3, 'g@g.us', 'c@lid', 'REJECTED', '2026-12-01T00:00:00.000Z', 'mo', NULL, NULL);
+      INSERT INTO events (application_id, at, actor, action, detail) VALUES
+        (1, 'x', 'claude', 'flagged', 'not in directory'), (3, 'x', 'mo', 'rejected', NULL), (NULL, 'x', 'mo', 'blacklist_add', NULL);
+      INSERT INTO outbox (kind, to_jid, body, application_id, created_at, sent_at) VALUES ('intro', 'a@lid', 'hi', 1, 'x', 'y');
+    `);
+    expect(migrate(db)).toBeGreaterThanOrEqual(2);
+    const apps = db.prepare("SELECT id, state, decided_by, human_reason, name FROM applications ORDER BY id").all();
+    expect(apps).toEqual([
+      { id: 1, state: "NEEDS_HUMAN", decided_by: null, human_reason: "not in directory", name: "Ahmed" },
+      { id: 2, state: "APPROVED", decided_by: "agent", human_reason: null, name: null },
+      { id: 3, state: "REJECTED", decided_by: "user", human_reason: null, name: null },
+    ]);
+    expect(db.prepare("SELECT actor, action FROM events ORDER BY id").all()).toEqual([
+      { actor: "agent", action: "needs_human" },
+      { actor: "user", action: "rejected" },
+      { actor: "user", action: "blacklist_add" },
+    ]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM outbox").get()).toEqual({ n: 1 });
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+    expect(db.pragma("foreign_keys", { simple: true })).toBe(1); // switched back on
+    // The one-open-application rule still holds for the renamed state.
+    expect(() => db.prepare("INSERT INTO applications (group_jid, requester_jid, state, requested_at) VALUES ('g@g.us', 'a@lid', 'WAITING_REPLY', 'x')").run()).toThrow(/UNIQUE/);
   });
 });

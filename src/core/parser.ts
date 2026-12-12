@@ -1,4 +1,4 @@
-// Reads an applicant's reply. Pure: no I/O.
+// Small helpers for applicant text, and the default-form reader. Pure: no I/O.
 //
 // Expected reply (copied from the intro message):
 //   Name: Ahmed Ali
@@ -6,6 +6,7 @@
 //   Graduation year: 2027
 //
 // All applicant text is untrusted. This file only extracts and validates.
+import { DEFAULT_FORM, readForm, redactNumbers } from "./form.ts";
 
 export type Field = "name" | "andrewId" | "gradYear";
 export const FIELDS: readonly Field[] = ["name", "andrewId", "gradYear"];
@@ -16,19 +17,22 @@ export interface ParsedReply {
   gradYear?: number;
   /** Fields that were missing or invalid, in FIELDS order. */
   problems: Field[];
+  /** Fields whose label appeared at all. Empty = not an attempt at the form (chit-chat). */
+  labeled: Field[];
+  /** The message, cleaned, with long digit runs removed. This is what may be stored. */
+  redacted: string;
 }
 
 export const MAX_RAW_REPLY = 1000;
 /** We never look past this much text, however long the message is. */
 const MAX_PARSE_INPUT = 5000;
-export const MAX_REASKS = 2;
 export const YEARS_AHEAD = 6;
 
 const ANDREW_ID = /^[a-z][a-z0-9]{1,19}$/;
 
 // Invisible characters phones like to insert (direction marks, zero-width spaces, BOM)
 // and control characters other than newline and tab.
-const INVISIBLE = /[​-‏‪-‮⁠-⁩﻿\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
 export function cleanText(text: string): string {
   return text.replace(INVISIBLE, "").replace(/\r\n?/g, "\n");
@@ -71,61 +75,25 @@ export function normalizeName(input: string): string | undefined {
   return length >= 2 && length <= 80 ? name : undefined;
 }
 
-// A labeled line: optional bullet or WhatsApp formatting (* _ ~), the label,
-// then ":" or "-" (or a dash or full-width colon that phones produce), then the value.
-// Longer labels come first so "andrew id" wins over "andrew".
-const LABELED_LINE =
-  /^[\s*_~•·-]*(graduation\s*year|grad\.?\s*year|year|andrew[\s_-]*id|andrew|name)[\s*_~]*[:\-–—：](.*)$/i;
-
-function fieldForLabel(label: string): Field {
-  const l = label.toLowerCase();
-  if (l.includes("year")) return "gradYear";
-  if (l.startsWith("andrew")) return "andrewId";
-  return "name";
-}
-
-function stripFormatting(value: string): string {
-  return value.trim().replace(/^[*_~]+|[*_~]+$/g, "").trim();
-}
-
+/**
+ * Read the default three-field form from one message. A thin wrapper over
+ * readForm (core/form.ts), kept for the parser tests.
+ */
 export function parseReply(text: string, currentYear: number): ParsedReply {
-  const lines = cleanText(text.slice(0, MAX_PARSE_INPUT)).split("\n");
-  const raw: Partial<Record<Field, string>> = {};
-
-  for (let i = 0; i < lines.length; i++) {
-    const match = LABELED_LINE.exec(lines[i] ?? "");
-    if (!match) continue;
-    const field = fieldForLabel(match[1] ?? "");
-    if (raw[field] !== undefined) continue; // first one wins
-    let value = stripFormatting(match[2] ?? "");
-    // "Name:" with the value on the next line.
-    if (value === "") {
-      const next = lines[i + 1];
-      if (next !== undefined && next.trim() !== "" && !LABELED_LINE.test(next)) value = stripFormatting(next);
-    }
-    if (value !== "") raw[field] = value;
-  }
-
-  const result: ParsedReply = { problems: [] };
-  const name = raw.name !== undefined ? normalizeName(raw.name) : undefined;
-  const andrewId = raw.andrewId !== undefined ? normalizeAndrewId(raw.andrewId) : undefined;
-  const gradYear = raw.gradYear !== undefined ? parseYear(raw.gradYear, currentYear) : undefined;
-  if (name !== undefined) result.name = name;
-  if (andrewId !== undefined) result.andrewId = andrewId;
-  if (gradYear !== undefined) result.gradYear = gradYear;
+  const reading = readForm(text, DEFAULT_FORM, currentYear);
+  const result: ParsedReply = {
+    problems: [],
+    labeled: reading.labeled.map((id) => ID_TO_FIELD[id]).filter((f): f is Field => !!f),
+    redacted: redactNumbers(cleanText(text.slice(0, 5000))),
+  };
+  const name = reading.answers.name;
+  const andrewId = reading.answers.andrew_id;
+  const gradYear = reading.answers.grad_year;
+  if (typeof name === "string") result.name = name;
+  if (typeof andrewId === "string") result.andrewId = andrewId;
+  if (typeof gradYear === "number") result.gradYear = gradYear;
   result.problems = FIELDS.filter((f) => result[f] === undefined);
   return result;
 }
 
-const FIELD_WORDS: Record<Field, string> = {
-  name: "name",
-  andrewId: "Andrew ID",
-  gradYear: "graduation year",
-};
-
-/** ["andrewId", "gradYear"] -> "your Andrew ID and graduation year". */
-export function describeFields(fields: readonly Field[]): string {
-  const words = fields.map((f) => FIELD_WORDS[f]);
-  if (words.length <= 1) return `your ${words[0] ?? "details"}`;
-  return `your ${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
-}
+const ID_TO_FIELD: Record<string, Field> = { name: "name", andrew_id: "andrewId", grad_year: "gradYear" };

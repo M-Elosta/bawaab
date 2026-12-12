@@ -16,8 +16,8 @@ describe("blacklist values", () => {
 
   it("matches on phone or Andrew ID", () => {
     const entries: BlacklistEntry[] = [
-      { id: 1, kind: "phone", value: "97411111111", reason: null, createdAt: "" },
-      { id: 2, kind: "andrew_id", value: "bad1", reason: null, createdAt: "" },
+      { id: 1, kind: "phone", value: "97411111111", reason: null, createdAt: "", groupJid: null },
+      { id: 2, kind: "andrew_id", value: "bad1", reason: null, createdAt: "", groupJid: null },
     ];
     expect(findMatch(entries, { phone: "97411111111" })?.id).toBe(1);
     expect(findMatch(entries, { andrewId: "bad1" })?.id).toBe(2);

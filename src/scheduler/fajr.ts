@@ -19,3 +19,14 @@ export function fajrTime(dateStr: string, lat: number, lng: number, offsetMinute
 export function shouldRunDaily(now: Date, todaysFajr: Date, lastRunDate: string | undefined, today: string): boolean {
   return now.getTime() >= todaysFajr.getTime() && lastRunDate !== today;
 }
+
+/**
+ * When the daily job will run next: today's Fajr if it hasn't run yet and Fajr
+ * is still ahead, tomorrow's Fajr if it already ran today, or "due" if it should
+ * run now (it waits for WhatsApp to be connected).
+ */
+export function nextDailyRun(now: Date, todaysFajr: Date, tomorrowsFajr: Date, lastRunDate: string | undefined, today: string): Date | "due" {
+  if (lastRunDate === today) return tomorrowsFajr;
+  if (now.getTime() < todaysFajr.getTime()) return todaysFajr;
+  return "due";
+}
