@@ -2,8 +2,13 @@
 // message (a fresh value each time), and at most the daily cap per day (local day).
 // Messages are stored in the outbox table first, so a restart loses nothing,
 // and sent_at is set right after a successful send, so nothing is sent twice.
+//
+// Sending rules: nothing goes out during the quiet hours. Warm messages (replies
+// to someone who wrote to the bot) wait a short random delay and go first. Cold
+// messages (intros, reminders) keep a long random gap between them.
 import type { Config } from "../config.ts";
-import { pick, type Timing } from "../core/timing.ts";
+import { gaussianBetween, pick, type Timing } from "../core/timing.ts";
+import { inQuietHours, nextSendTime } from "../core/sending.ts";
 import { localDate, startOfLocalDay } from "../core/time.ts";
 import type { Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
@@ -11,11 +16,14 @@ import type { WhatsApp } from "./whatsapp.ts";
 
 export const MAX_SEND_ATTEMPTS = 5;
 
-export type OutboxStep = "sent" | "idle" | "capped" | "offline" | "failed" | "skipped";
+export type OutboxStep = "sent" | "idle" | "waiting" | "quiet" | "capped" | "offline" | "failed" | "skipped";
 
-/** Random whole number of milliseconds between min and max seconds. Pure. */
+/** Meta key: cold messages may not go before this time (set after each cold send). */
+export const NEXT_COLD_KEY = "next_cold_at";
+
+/** Random whole number of milliseconds between min and max seconds (bell curve, clamped). Pure. */
 export function pickDelayMs(minSec: number, maxSec: number, random: () => number = Math.random): number {
-  return Math.round((minSec + (maxSec - minSec) * random()) * 1000);
+  return Math.round(gaussianBetween(minSec, maxSec, random) * 1000);
 }
 
 /** Messages sent today, counted from local midnight in the display time zone. */
@@ -61,11 +69,31 @@ export class OutboxWorker {
     return sentTodayCount(this.deps.repo, this.deps.config.TZ);
   }
 
-  /** Do one step: wait the random delay, then send the oldest queued message (if allowed). */
+  /** When cold messages may go again: after the cold gap. */
+  private coldAllowedFrom(): Date | undefined {
+    return coldAllowedFrom(this.deps.repo);
+  }
+
+  private coldAllowedNow(): boolean {
+    const from = this.coldAllowedFrom();
+    return !from || from.getTime() <= this.deps.repo.now().getTime();
+  }
+
+  /** When the next message may go out (ignoring the short gap and the daily cap), or undefined. */
+  nextDueAt(): Date | undefined {
+    return nextDueAt(this.deps.repo, this.deps.settings.timing(), this.deps.config.TZ);
+  }
+
+  /** Do one step: wait the random delay, then send the next queued message (if allowed). */
   async step(): Promise<OutboxStep> {
     const { repo, wa, config, settings, logger } = this.deps;
-    if (!repo.nextUnsent(MAX_SEND_ATTEMPTS)) return "idle";
-    const cap = settings.dailyCap?.() ?? settings.timing().maxPerDay;
+    const timing = settings.timing();
+    // Warm messages get their short random delay the first time the outbox sees them.
+    repo.scheduleWarm(MAX_SEND_ATTEMPTS, () => pick(timing.warmDelayMin, this.deps.random) * 60_000);
+    if (repo.countUnsent(MAX_SEND_ATTEMPTS) === 0) return "idle";
+    if (inQuietHours(repo.now(), config.TZ, timing.quietHours)) return "quiet";
+    if (!repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow())) return "waiting";
+    const cap = settings.dailyCap?.() ?? timing.maxPerDay;
     if (this.sentToday() >= cap) {
       repo.setMeta("cap_hit_on", localDate(repo.now(), config.TZ));
       return "capped";
@@ -73,15 +101,16 @@ export class OutboxWorker {
     if (!wa.isConnected()) return "offline";
 
     // Keep a random gap since the last message we sent.
-    const gapMs = pick(settings.timing().gapSec, this.deps.random) * 1000;
+    const gapMs = pick(timing.gapSec, this.deps.random) * 1000;
     const last = repo.lastSentAt();
     const waitMs = last ? Math.max(0, gapMs - (repo.now().getTime() - new Date(last).getTime())) : 0;
     if (waitMs > 0) await this.sleep(waitMs);
     if (this.stopped) return "idle"; // stop() was called during the pause
 
     // Look again: things may have changed during the pause.
-    const msg = repo.nextUnsent(MAX_SEND_ATTEMPTS);
-    if (!msg) return "idle";
+    if (inQuietHours(repo.now(), config.TZ, timing.quietHours)) return "quiet";
+    const msg = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow());
+    if (!msg) return "waiting";
     if (!wa.isConnected()) return "offline";
 
     if (msg.applicationId !== null && NEEDS_WAITING_REPLY.has(msg.kind)) {
@@ -104,6 +133,10 @@ export class OutboxWorker {
     }
 
     repo.markSent(msg.id);
+    if (msg.cold) {
+      const coldGapMs = pick(timing.coldGapMin, this.deps.random) * 60_000;
+      repo.setMeta(NEXT_COLD_KEY, new Date(repo.now().getTime() + coldGapMs).toISOString());
+    }
     if (msg.applicationId !== null) {
       const now = repo.now().toISOString();
       if (msg.kind === "intro" || msg.kind === "also_received") repo.updateApplication(msg.applicationId, { introSentAt: now });
@@ -130,7 +163,12 @@ export class OutboxWorker {
         result = "failed";
       }
       if (this.stopped) break;
-      if (result === "idle" || result === "offline") await this.sleep(5_000);
+      if (result === "waiting" || result === "quiet") {
+        // Sleep until the next message is due, checking at least once a minute.
+        const due = this.nextDueAt();
+        const ms = due ? due.getTime() - this.deps.repo.now().getTime() : 60_000;
+        await this.sleep(Math.min(60_000, Math.max(1_000, ms)));
+      } else if (result === "idle" || result === "offline") await this.sleep(5_000);
       else if (result === "capped") await this.sleep(60_000);
       else if (result === "failed") await this.sleep(30_000);
     }
@@ -140,4 +178,28 @@ export class OutboxWorker {
     this.stopped = true;
     this.wake?.();
   }
+}
+
+/** When cold messages may go again: after the cold gap. */
+export function coldAllowedFrom(repo: Repo): Date | undefined {
+  const next = repo.getMeta(NEXT_COLD_KEY);
+  const at = next ? new Date(next) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? at : undefined;
+}
+
+/**
+ * When the next queued message may go out: its own time, the cold gap and holds,
+ * then the quiet hours. Undefined when nothing is waiting.
+ * Ignores the short gap between messages and the daily cap. Used by the worker and the Status page.
+ */
+export function nextDueAt(repo: Repo, timing: Timing, tz: string): Date | undefined {
+  const at = (iso: string | undefined) => (iso ? new Date(iso) : undefined);
+  return nextSendTime({
+    now: repo.now(),
+    tz,
+    quiet: timing.quietHours,
+    warmDue: at(repo.earliestUnsent(MAX_SEND_ATTEMPTS, false)),
+    coldDue: at(repo.earliestUnsent(MAX_SEND_ATTEMPTS, true)),
+    coldAllowedFrom: coldAllowedFrom(repo),
+  });
 }

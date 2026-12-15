@@ -4,7 +4,8 @@ import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Bot } from "../bot/handlers.ts";
 import QRCode from "qrcode";
-import { MAX_SEND_ATTEMPTS, sentTodayCount } from "../bot/outbox.ts";
+import { MAX_SEND_ATTEMPTS, nextDueAt, sentTodayCount } from "../bot/outbox.ts";
+import { quietHoursEnd } from "../core/sending.ts";
 import { phoneFromPnJid, type GroupInfo, type WhatsApp } from "../bot/whatsapp.ts";
 import { maskPhone, type Config } from "../config.ts";
 import { normalizePhone } from "../core/blacklist.ts";
@@ -579,6 +580,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const tomorrows = fajrTime(nextDate(today), config.LAT, config.LNG, config.FAJR_OFFSET_MINUTES);
     const next = nextDailyRun(now, todays, tomorrows, repo.getMeta("last_daily_run"), today);
     const lastRunAt = repo.getMeta("last_daily_run_at");
+    const timing = settings.timing();
+    const due = nextDueAt(repo, timing, config.TZ);
     return c.html(
       statusPage(ctx(c), {
         link: wa.linkStatus(),
@@ -590,6 +593,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
           sentToday: sentTodayCount(repo, config.TZ),
           maxPerDay: settings.dailyCap(),
           warmupDay: settings.warmupDay(),
+          quietUntil: quietHoursEnd(now, config.TZ, timing.quietHours)?.toISOString(),
+          nextDue: due ? (due.getTime() <= now.getTime() ? "now" : due.toISOString()) : undefined,
         },
         daily: {
           todaysFajr: formatLocal(todays.toISOString(), config.TZ),

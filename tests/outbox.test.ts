@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { MAX_SEND_ATTEMPTS, pickDelayMs } from "../src/bot/outbox.ts";
 import { HOUR, setup } from "./helpers.ts";
 
+/** Queue n warm messages and move past their warm delay (3 to 20 minutes). */
 function queue(t: ReturnType<typeof setup>, n: number) {
   for (let i = 0; i < n; i++) t.repo.enqueue({ kind: "summary", toJid: `${i}@s.whatsapp.net`, body: `m${i}`, applicationId: null });
+  t.advance(20 * 60_000);
 }
 
 describe("pickDelayMs", () => {
@@ -34,14 +36,16 @@ describe("outbox worker", () => {
   });
 
   it("stops at the daily cap and continues after local midnight", async () => {
-    // 2026-12-10 20:00 UTC = 23:00 in Qatar.
+    // 2026-12-10 20:00 UTC = 23:00 in Qatar (20 minutes later after queue()).
     const t = setup({ start: "2026-12-10T20:00:00.000Z", env: { MAX_MESSAGES_PER_DAY: "2" } });
+    // This test is about the cap at local midnight, inside the quiet hours: turn them off here.
+    t.settings.setTiming({ ...t.settings.timing(), quietHours: { start: "00:00", end: "00:00" } });
     queue(t, 3);
     await t.outbox.step();
     await t.outbox.step();
     expect(await t.outbox.step()).toBe("capped");
     expect(t.repo.getMeta("cap_hit_on")).toBe("2026-12-10");
-    t.advance(HOUR + 1); // 00:00 in Qatar
+    t.advance(HOUR + 1); // past 00:00 in Qatar
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent).toHaveLength(3);
   });

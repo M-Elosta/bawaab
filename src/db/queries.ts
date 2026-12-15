@@ -2,6 +2,7 @@
 // becomes part of an SQL string.
 import { findMatch, type BlacklistEntry, type BlacklistKind } from "../core/blacklist.ts";
 import { canTransition, isFinal, OPEN_STATES, STATES, type Actor, type State } from "../core/states.ts";
+import { isColdMessage } from "../core/sending.ts";
 import type { DB } from "./connection.ts";
 
 export type Clock = () => Date;
@@ -90,6 +91,9 @@ export interface OutboxMessage {
   sentAt: string | null;
   attempts: number;
   lastError: string | null;
+  /** Cold: the bot reaches out first (long gaps). Warm: a reply to someone who wrote (goes first). */
+  cold: boolean;
+  notBefore: string | null;
 }
 
 /** Fields that can be changed without a state change. */
@@ -187,6 +191,8 @@ function toOutbox(r: Row): OutboxMessage {
     sentAt: (r.sent_at as string | null) ?? null,
     attempts: r.attempts as number,
     lastError: (r.last_error as string | null) ?? null,
+    cold: r.cold === 1,
+    notBefore: (r.not_before as string | null) ?? null,
   };
 }
 
@@ -481,18 +487,46 @@ export class Repo {
   // ── Outbox ───────────────────────────────────────────────────────────────
 
   enqueue(msg: { kind: OutboxKind; toJid: string; body: string; applicationId: number | null; notBefore?: string | null }): number {
+    const hasWritten =
+      msg.applicationId !== null &&
+      !!this.db.prepare("SELECT 1 FROM messages WHERE application_id = ? AND direction = 'in' LIMIT 1").get(msg.applicationId);
+    const cold = isColdMessage(msg.kind, hasWritten) ? 1 : 0;
     const result = this.db
-      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(msg.kind, msg.toJid, msg.body, msg.applicationId, this.nowIso(), msg.notBefore ?? null);
+      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before, cold) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(msg.kind, msg.toJid, msg.body, msg.applicationId, this.nowIso(), msg.notBefore ?? null, cold);
     return Number(result.lastInsertRowid);
   }
 
-  /** Oldest message ready to send (not before its time) that hasn't failed too often. */
-  nextUnsent(maxAttempts: number): OutboxMessage | undefined {
+  /**
+   * The next message ready to send (not before its time, not failed too often):
+   * warm messages first, then cold ones (only if `allowCold`), oldest first.
+   */
+  nextUnsent(maxAttempts: number, allowCold = true): OutboxMessage | undefined {
     const row = this.db
-      .prepare("SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?) ORDER BY id LIMIT 1")
+      .prepare(
+        `SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${allowCold ? "" : " AND cold = 0"}
+         ORDER BY cold, id LIMIT 1`,
+      )
       .get(maxAttempts, this.nowIso()) as Row | undefined;
     return row ? toOutbox(row) : undefined;
+  }
+
+  /** The earliest time a waiting warm or cold message may go (its not_before, or when it was queued). */
+  earliestUnsent(maxAttempts: number, cold: boolean): string | undefined {
+    const row = this.db
+      .prepare("SELECT MIN(COALESCE(not_before, created_at)) AS t FROM outbox WHERE sent_at IS NULL AND attempts < ? AND cold = ?")
+      .get(maxAttempts, cold ? 1 : 0) as { t: string | null };
+    return row.t ?? undefined;
+  }
+
+  /** Warm messages queued without a send time get one: when they were queued plus `delayMs()`. */
+  scheduleWarm(maxAttempts: number, delayMs: () => number): number {
+    const rows = this.db
+      .prepare("SELECT id, created_at FROM outbox WHERE sent_at IS NULL AND attempts < ? AND cold = 0 AND not_before IS NULL")
+      .all(maxAttempts) as { id: number; created_at: string }[];
+    const update = this.db.prepare("UPDATE outbox SET not_before = ? WHERE id = ?");
+    for (const r of rows) update.run(new Date(new Date(r.created_at).getTime() + delayMs()).toISOString(), r.id);
+    return rows.length;
   }
 
   /** When the last message was sent, if ever. */

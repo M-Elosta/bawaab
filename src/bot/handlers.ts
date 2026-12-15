@@ -162,12 +162,12 @@ export class Bot {
         repo.addEvent(app.id, "bot", "intro_queued", "Intro message queued");
       } else {
         // Same person, another group: it's one private chat, so no second form.
+        // A warm message: the outbox gives it the short warm delay.
         repo.enqueue({
           kind: "also_received",
           toJid: app.requesterJid,
           body: this.groupText(app.groupJid, (t) => t.alsoReceived),
           applicationId: app.id,
-          notBefore: this.introSendTime(),
         });
         repo.copyIncomingMessages(sibling.id, app.id);
         repo.addEvent(app.id, "bot", "also_received_queued", `Also has Applicant #${sibling.id} open; their reply counts for both`);

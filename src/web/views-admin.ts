@@ -4,7 +4,7 @@ import { html, raw } from "hono/html";
 import type { GroupInfo, LinkState, LinkStatus } from "../bot/whatsapp.ts";
 import { formatPairingCode } from "../bot/whatsapp.ts";
 import { FIELD_TYPE_HELP, FIELD_TYPE_LABELS, FIELD_TYPES, MAX_FIELDS, type FormField } from "../core/form.ts";
-import { formatLocal } from "../core/time.ts";
+import { formatClock, formatLocal } from "../core/time.ts";
 import { DEADLINE_DAYS_LIMITS, deadlineDays, TIMING_LIMITS, type Timing } from "../core/timing.ts";
 import { MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
 import { layout, message, type PageContext } from "./views.ts";
@@ -62,7 +62,17 @@ export interface StatusData {
   link: LinkStatus;
   linkedNumber: string | undefined;
   groups: GroupHealth[];
-  outbox: { waiting: number; failed: number; sentToday: number; maxPerDay: number; warmupDay?: number | undefined };
+  outbox: {
+    waiting: number;
+    failed: number;
+    sentToday: number;
+    maxPerDay: number;
+    warmupDay?: number | undefined;
+    /** When the quiet hours end, if they apply now. */
+    quietUntil?: string | undefined;
+    /** When the next message is due (ISO), "now", or undefined if nothing is waiting. */
+    nextDue?: string | undefined;
+  };
   daily: { todaysFajr: string; lastRun: string | undefined; nextRun: string | "due" };
 }
 
@@ -105,7 +115,9 @@ ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are scre
 
 <h2>Outbox</h2>
 <dl class="fields">
+  ${d.outbox.quietUntil ? html`<dt>Quiet hours</dt><dd>Quiet hours until ${formatClock(d.outbox.quietUntil, ctx.tz)}</dd>` : ""}
   <dt>Messages waiting</dt><dd>${d.outbox.waiting}</dd>
+  ${d.outbox.waiting > 0 ? html`<dt>Next message due</dt><dd>${d.outbox.nextDue === "now" ? "now" : d.outbox.nextDue ? formatLocal(d.outbox.nextDue, ctx.tz) : "not scheduled"}</dd>` : ""}
   <dt>Sent today</dt><dd>${d.outbox.sentToday} of ${d.outbox.maxPerDay}</dd>
   ${d.outbox.warmupDay ? html`<dt>Warm-up</dt><dd>day ${d.outbox.warmupDay} of 14, today's cap ${d.outbox.maxPerDay}</dd>` : ""}
   <dt>Failed (gave up)</dt><dd>${d.outbox.failed}</dd>
@@ -336,7 +348,16 @@ ${
   );
 }
 
-function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec", label: string, r: { min: number; max: number }): Html {
+/** 180 -> "3 hours", 90 -> "1 hour 30 minutes", 10 -> "10 minutes". */
+export function formatMinutes(total: number): string {
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  const part = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  if (h === 0) return part(m, "minute");
+  return m === 0 ? part(h, "hour") : `${part(h, "hour")} ${part(m, "minute")}`;
+}
+
+function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin", label: string, r: { min: number; max: number }): Html {
   const lim = TIMING_LIMITS[key];
   return html`<fieldset>
   <legend>${label}</legend>
@@ -380,6 +401,19 @@ export function timingPage(
     ${rangeInputs("introDelaySec", "Delay before the intro (seconds)", t.introDelaySec)}
     ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
     ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
+    <p><small>Every delay is picked on a bell curve: most picks land near the middle of the range, never outside it.</small></p>
+    <fieldset>
+      <legend>Quiet hours: no messages of any kind between these times</legend>
+      <label for="quietStart">From</label>
+      <input id="quietStart" name="quietStart" type="time" value="${t.quietHours.start}" required>
+      <label for="quietEnd">To</label>
+      <input id="quietEnd" name="quietEnd" type="time" value="${t.quietHours.end}" required>
+      <p><small>Messages due in this time wait and go out after it ends, spread out with the normal gaps. Make both times the same for no quiet hours.</small></p>
+    </fieldset>
+    ${rangeInputs("coldGapMin", "Gap between cold messages: intros and reminders, to people who haven't written to the bot (minutes)", t.coldGapMin)}
+    <p><small>Now ${formatMinutes(t.coldGapMin.min)} to ${formatMinutes(t.coldGapMin.max)}.</small></p>
+    ${rangeInputs("warmDelayMin", "Delay before a warm message: replies to someone who wrote to the bot, like \"received\" and your messages from the dashboard (minutes)", t.warmDelayMin)}
+    <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones.</small></p>
     <label for="reminderAfterHours">Hours before the first reminder (each next reminder comes the same time later)</label>
     <input id="reminderAfterHours" name="reminderAfterHours" type="number" min="${TIMING_LIMITS.reminderAfterHours.min}" max="${TIMING_LIMITS.reminderAfterHours.max}" value="${t.reminderAfterHours}" required>
     <fieldset>

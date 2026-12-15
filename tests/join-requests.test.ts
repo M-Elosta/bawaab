@@ -20,7 +20,7 @@ describe("join requests", () => {
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     // random() = 0.5 -> halfway between 20 s and 90 s = 55 s.
     expect(t.queued()[0]?.notBefore).toBe("2026-12-10T09:00:55.000Z");
-    expect(await t.outbox.step()).toBe("idle"); // not yet
+    expect(await t.outbox.step()).toBe("waiting"); // queued, not due yet
     t.advance(55_000);
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent).toHaveLength(1);

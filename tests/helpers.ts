@@ -47,16 +47,18 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
   const setNow = (iso: string) => {
     clock.now = new Date(iso);
   };
-  /** Send everything queued, moving the clock forward to each message's send time. */
+  /**
+   * Send everything queued, moving the clock forward to each message's send time
+   * (past warm delays, cold gaps and quiet hours).
+   */
   const flush = async () => {
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 400; i++) {
       const result = await outbox.step();
-      if (result !== "idle") continue;
-      const waiting = repo.db
-        .prepare("SELECT MIN(not_before) AS t FROM outbox WHERE sent_at IS NULL AND attempts < 5 AND not_before > ?")
-        .get(clock.now.toISOString()) as { t: string | null };
-      if (!waiting.t) break;
-      clock.now = new Date(waiting.t);
+      if (result === "sent" || result === "failed" || result === "skipped") continue;
+      if (result !== "waiting" && result !== "quiet") break;
+      const next = outbox.nextDueAt();
+      if (!next || next.getTime() <= clock.now.getTime()) break;
+      clock.now = next;
     }
   };
   /** The applicant writes; then the quiet period passes and the bot settles it. */

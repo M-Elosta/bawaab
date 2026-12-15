@@ -210,6 +210,7 @@ describe("outbox gap", () => {
     const t = setup();
     t.repo.enqueue({ kind: "summary", toJid: "a@s.whatsapp.net", body: "1", applicationId: null });
     t.repo.enqueue({ kind: "summary", toJid: "b@s.whatsapp.net", body: "2", applicationId: null });
+    t.advance(20 * 60_000); // past the warm delay (at most 20 minutes)
     await t.outbox.step(); // nothing sent before: no wait
     expect(t.sleeps).toEqual([]);
     t.advance(10_000);
