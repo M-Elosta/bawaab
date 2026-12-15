@@ -59,6 +59,8 @@ export const NEXT_GROUP_OP_KEY = "next_group_op_at";
 /** What the bot asks the anti-ban protections (src/protection.ts). */
 export interface BotProtection {
   pausedReason(): string | undefined;
+  /** Nothing goes out until then (15 minutes after a connect, restart or "Start sending"). */
+  allBlockedUntil?(): Date | undefined;
   onGroupOpError(code: GroupOpErrorCode): void;
 }
 
@@ -476,6 +478,21 @@ export class Bot {
 
   // ── Approve / reject in WhatsApp, then record it ─────────────────────────
 
+  /**
+   * At every start, before connecting: cancel queued intros and reminders (they
+   * would go to people who haven't written yet). They stay in the outbox, marked
+   * cancelled, and the history says so.
+   */
+  cancelQueuedColdOnStart(): number {
+    const { repo, logger } = this.deps;
+    const cancelled = repo.cancelUnsent(["intro", "reminder", "reask"]);
+    for (const c of cancelled) {
+      if (c.applicationId !== null) repo.addEvent(c.applicationId, "bot", "message_cancelled", c.kind);
+    }
+    if (cancelled.length) logger.info({ count: cancelled.length }, "cancelled queued intros and reminders at start");
+    return cancelled.length;
+  }
+
   // ── Approving and rejecting in WhatsApp ("group operations") ─────────────
   //
   // WhatsApp limits these: at most 3 per 10 minutes, a random 30 to 120 seconds
@@ -559,7 +576,12 @@ export class Bot {
 
   /** Run the operation now if the limits allow, else queue it. */
   private async groupOp(op: NewGroupOp): Promise<DecisionResult> {
-    const wait = this.groupOpWaitUntil() ?? (this.deps.protection?.pausedReason() ? new Date(this.deps.repo.now().getTime() + 60_000) : undefined);
+    const now = this.deps.repo.now().getTime();
+    const hold = this.deps.protection?.allBlockedUntil?.();
+    const wait =
+      this.groupOpWaitUntil() ??
+      (this.deps.protection?.pausedReason() ? new Date(now + 60_000) : undefined) ??
+      (hold && hold.getTime() > now ? hold : undefined);
     if (wait) return this.queueGroupOp(op, wait);
     return this.runGroupOp(op);
   }
@@ -651,6 +673,8 @@ export class Bot {
     const op = repo.nextGroupOp();
     if (!op) return repo.pendingGroupOps().length ? "waiting" : "idle";
     if (this.deps.protection?.pausedReason()) return "paused";
+    const hold = this.deps.protection?.allBlockedUntil?.();
+    if (hold && hold.getTime() > repo.now().getTime()) return "waiting";
     if (this.groupOpWaitUntil()) return "waiting";
     if (!wa.isConnected()) return "offline";
     const app = repo.getApplication(op.applicationId);

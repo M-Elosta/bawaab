@@ -22,6 +22,8 @@ describe("outbox worker", () => {
     queue(t, 2);
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent.map((m) => m.text)).toEqual(["m0"]);
+    expect(await t.outbox.step()).toBe("waiting"); // replies are 3 to 20 minutes apart
+    t.advance(20 * 60_000);
     expect(await t.outbox.step()).toBe("sent");
     expect(await t.outbox.step()).toBe("idle");
     expect(t.wa.sent.map((m) => m.text)).toEqual(["m0", "m1"]);
@@ -42,10 +44,14 @@ describe("outbox worker", () => {
     t.settings.setTiming({ ...t.settings.timing(), quietHours: { start: "00:00", end: "00:00" } });
     queue(t, 3);
     await t.outbox.step();
+    t.advance(13 * 60_000); // replies are 3 to 20 minutes apart (12 at random 0.5)
     await t.outbox.step();
+    t.advance(13 * 60_000);
     expect(await t.outbox.step()).toBe("capped");
     expect(t.repo.getMeta("cap_hit_on")).toBe("2026-12-10");
     t.advance(HOUR + 1); // past 00:00 in Qatar
+    expect(await t.outbox.step()).toBe("waiting"); // the cap was a pause: it goes 3 to 20 minutes later
+    t.advance(20 * 60_000);
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent).toHaveLength(3);
   });

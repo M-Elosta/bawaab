@@ -16,10 +16,17 @@ import type { WhatsApp } from "./whatsapp.ts";
 
 export const MAX_SEND_ATTEMPTS = 5;
 
-export type OutboxStep = "sent" | "idle" | "waiting" | "quiet" | "paused" | "capped" | "offline" | "failed" | "skipped";
+export type OutboxStep = "sent" | "idle" | "waiting" | "quiet" | "paused" | "held" | "capped" | "offline" | "failed" | "skipped";
 
-/** Meta key: cold messages may not go before this time (set after each cold send). */
+/** Meta key: cold messages may not go before this time (set after each cold send, and when a pause ends). */
 export const NEXT_COLD_KEY = "next_cold_at";
+/** Meta key: warm messages may not go before this time (3 to 20 minutes after the last one, and when a pause ends). */
+export const NEXT_WARM_KEY = "next_warm_at";
+/** Meta keys: set while sending is blocked (all messages / cold ones), so the end of the block is noticed. */
+const BLOCKED_KEY = "outbox_blocked";
+const COLD_BLOCKED_KEY = "outbox_cold_blocked";
+/** A message that has been sendable for longer than this gets a fresh delay instead of going right away. */
+export const STALE_MS = 60 * 60_000;
 
 /**
  * What the anti-ban protections (src/protection.ts) say about sending right now.
@@ -30,8 +37,10 @@ export interface SendGuard {
   pausedReason(): string | undefined;
   /** Multiply every gap by this (2 at medium ban risk). */
   gapMultiplier(): number;
-  /** Cold messages wait until this time (reach-out lock, after a reconnect), or undefined. */
+  /** Cold messages wait until this time (reach-out lock), or undefined. */
   coldBlockedUntil(): Date | undefined;
+  /** Every message waits until this time (15 minutes after a connect or restart), or undefined. */
+  allBlockedUntil?(): Date | undefined;
   /** A send failed: a warning sign for the ban-risk score. */
   onSendFailed?(error: string): void;
 }
@@ -95,6 +104,48 @@ export class OutboxWorker {
     return !from || from.getTime() <= this.deps.repo.now().getTime();
   }
 
+  private warmAllowedNow(): boolean {
+    const from = warmAllowedFrom(this.deps.repo, this.deps.guard);
+    return !from || from.getTime() <= this.deps.repo.now().getTime();
+  }
+
+  /** Why nothing may go out right now (any message), or undefined. */
+  private blocked(timing: Timing): OutboxStep | undefined {
+    const { repo, config, guard, wa, settings } = this.deps;
+    const now = repo.now();
+    if (inQuietHours(now, config.TZ, timing.quietHours)) return "quiet";
+    if (guard?.pausedReason()) return "paused";
+    const hold = guard?.allBlockedUntil?.();
+    if (hold && hold.getTime() > now.getTime()) return "held";
+    const cap = settings.dailyCap?.() ?? timing.maxPerDay;
+    if (this.sentToday() >= cap) {
+      repo.setMeta("cap_hit_on", localDate(now, config.TZ));
+      return "capped";
+    }
+    if (!wa.isConnected()) return "offline";
+    return undefined;
+  }
+
+  /**
+   * A block just ended (quiet hours, a pause, the hold after a connect, the daily
+   * cap, being offline, or for cold messages a reach-out lock): what was waiting
+   * never goes out together. The first cold message goes at a random time in the
+   * next few hours (then the cold gap after each one), replies 3 to 20 minutes apart.
+   */
+  private release(timing: Timing, coldOnly: boolean): void {
+    const { repo, logger } = this.deps;
+    const now = repo.now().getTime();
+    const later = (key: string, ms: number) => {
+      const current = repo.getMeta(key);
+      const at = Math.max(current ? new Date(current).getTime() : 0, now + ms);
+      repo.setMeta(key, new Date(at).toISOString());
+      return at;
+    };
+    const cold = later(NEXT_COLD_KEY, pick(timing.releaseColdMin, this.deps.random) * 60_000);
+    const warm = coldOnly ? undefined : later(NEXT_WARM_KEY, pick(timing.warmDelayMin, this.deps.random) * 60_000);
+    logger.info({ firstCold: new Date(cold).toISOString(), firstWarm: warm ? new Date(warm).toISOString() : undefined }, "sending resumes slowly after a pause");
+  }
+
   /** When the next message may go out (ignoring the short gap and the daily cap), or undefined. */
   nextDueAt(): Date | undefined {
     return nextDueAt(this.deps.repo, this.deps.settings.timing(), this.deps.config.TZ, this.deps.guard);
@@ -107,15 +158,40 @@ export class OutboxWorker {
     // Warm messages get their short random delay the first time the outbox sees them.
     repo.scheduleWarm(MAX_SEND_ATTEMPTS, () => pick(timing.warmDelayMin, this.deps.random) * 60_000);
     if (repo.countUnsent(MAX_SEND_ATTEMPTS) === 0) return "idle";
-    if (inQuietHours(repo.now(), config.TZ, timing.quietHours)) return "quiet";
-    if (guard?.pausedReason()) return "paused";
-    if (!repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow())) return "waiting";
-    const cap = settings.dailyCap?.() ?? timing.maxPerDay;
-    if (this.sentToday() >= cap) {
-      repo.setMeta("cap_hit_on", localDate(repo.now(), config.TZ));
-      return "capped";
+
+    // Blocked: remember it, so the end of the block spreads out what waited.
+    const block = this.blocked(timing);
+    if (block) {
+      repo.setMeta(BLOCKED_KEY, "1");
+      return block;
     }
-    if (!wa.isConnected()) return "offline";
+    if (repo.getMeta(BLOCKED_KEY)) {
+      repo.deleteMeta(BLOCKED_KEY);
+      repo.deleteMeta(COLD_BLOCKED_KEY);
+      this.release(timing, false);
+    }
+    const lock = guard?.coldBlockedUntil();
+    if (lock && lock.getTime() > repo.now().getTime()) repo.setMeta(COLD_BLOCKED_KEY, "1");
+    else if (repo.getMeta(COLD_BLOCKED_KEY)) {
+      repo.deleteMeta(COLD_BLOCKED_KEY);
+      this.release(timing, true);
+    }
+
+    // Sendable for over an hour (beyond its own pacing): a fresh delay instead of going right away.
+    for (let i = 0; ; i++) {
+      const first = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow(), this.warmAllowedNow());
+      if (!first) return "waiting";
+      const sendableSince = Math.max(
+        new Date(first.notBefore ?? first.createdAt).getTime(),
+        (first.cold ? this.coldAllowedFrom() : warmAllowedFrom(repo, guard))?.getTime() ?? 0,
+      );
+      if (repo.now().getTime() - sendableSince <= STALE_MS || i >= 50) break;
+      const range = first.cold ? timing.releaseColdMin : timing.warmDelayMin;
+      // At least a minute, so the message is no longer due right now.
+      const delayMs = Math.max(60_000, pick(range, this.deps.random) * 60_000);
+      repo.setOutboxNotBefore(first.id, new Date(repo.now().getTime() + delayMs).toISOString());
+      logger.info({ outboxId: first.id }, "message waited over an hour: fresh delay");
+    }
 
     // Keep a random gap since the last message we sent (doubled at medium ban risk).
     const multiplier = guard?.gapMultiplier() ?? 1;
@@ -126,11 +202,13 @@ export class OutboxWorker {
     if (this.stopped) return "idle"; // stop() was called during the pause
 
     // Look again: things may have changed during the pause.
-    if (inQuietHours(repo.now(), config.TZ, timing.quietHours)) return "quiet";
-    if (guard?.pausedReason()) return "paused";
-    const msg = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow());
+    const again = this.blocked(timing);
+    if (again) {
+      repo.setMeta(BLOCKED_KEY, "1");
+      return again;
+    }
+    const msg = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow(), this.warmAllowedNow());
     if (!msg) return "waiting";
-    if (!wa.isConnected()) return "offline";
 
     if (msg.applicationId !== null && NEEDS_WAITING_REPLY.has(msg.kind)) {
       const app = repo.getApplication(msg.applicationId);
@@ -161,6 +239,10 @@ export class OutboxWorker {
     if (msg.cold) {
       const coldGapMs = pick(timing.coldGapMin, this.deps.random) * 60_000 * multiplier;
       repo.setMeta(NEXT_COLD_KEY, new Date(repo.now().getTime() + coldGapMs).toISOString());
+    } else {
+      // Replies are never closer than the warm delay (3 to 20 minutes) to each other.
+      const warmGapMs = pick(timing.warmDelayMin, this.deps.random) * 60_000 * multiplier;
+      repo.setMeta(NEXT_WARM_KEY, new Date(repo.now().getTime() + warmGapMs).toISOString());
     }
     if (msg.applicationId !== null) {
       const now = repo.now().toISOString();
@@ -197,13 +279,12 @@ export class OutboxWorker {
         result = "failed";
       }
       if (this.stopped) break;
-      if (result === "waiting" || result === "quiet" || result === "paused") {
+      if (result === "waiting" || result === "quiet" || result === "paused" || result === "held" || result === "capped") {
         // Sleep until the next message is due, checking at least once a minute.
         const due = this.nextDueAt();
         const ms = due ? due.getTime() - this.deps.repo.now().getTime() : 60_000;
         await this.sleep(Math.min(60_000, Math.max(1_000, ms)));
       } else if (result === "idle" || result === "offline") await this.sleep(5_000);
-      else if (result === "capped") await this.sleep(60_000);
       else if (result === "failed") await this.sleep(30_000);
     }
   }
@@ -214,11 +295,24 @@ export class OutboxWorker {
   }
 }
 
-/** When cold messages may go again: the later of the cold gap and the guard's hold. */
+function latest(times: (Date | undefined)[]): Date | undefined {
+  const valid = times.filter((d): d is Date => !!d && !Number.isNaN(d.getTime()));
+  return valid.length ? valid.reduce((a, b) => (b > a ? b : a)) : undefined;
+}
+
+function metaDate(repo: Repo, key: string): Date | undefined {
+  const v = repo.getMeta(key);
+  return v ? new Date(v) : undefined;
+}
+
+/** When cold messages may go again: the latest of the cold gap, the reach-out lock and the hold. */
 export function coldAllowedFrom(repo: Repo, guard?: SendGuard): Date | undefined {
-  const next = repo.getMeta(NEXT_COLD_KEY);
-  const times = [next ? new Date(next) : undefined, guard?.coldBlockedUntil()].filter((d): d is Date => !!d && !Number.isNaN(d.getTime()));
-  return times.length ? times.reduce((a, b) => (b > a ? b : a)) : undefined;
+  return latest([metaDate(repo, NEXT_COLD_KEY), guard?.coldBlockedUntil(), guard?.allBlockedUntil?.()]);
+}
+
+/** When warm messages may go again: after the last one's spacing and the hold. */
+export function warmAllowedFrom(repo: Repo, guard?: SendGuard): Date | undefined {
+  return latest([metaDate(repo, NEXT_WARM_KEY), guard?.allBlockedUntil?.()]);
 }
 
 /**
@@ -229,11 +323,12 @@ export function coldAllowedFrom(repo: Repo, guard?: SendGuard): Date | undefined
 export function nextDueAt(repo: Repo, timing: Timing, tz: string, guard?: SendGuard): Date | undefined {
   if (guard?.pausedReason()) return undefined;
   const at = (iso: string | undefined) => (iso ? new Date(iso) : undefined);
+  const warmEarliest = at(repo.earliestUnsent(MAX_SEND_ATTEMPTS, false));
   return nextSendTime({
     now: repo.now(),
     tz,
     quiet: timing.quietHours,
-    warmDue: at(repo.earliestUnsent(MAX_SEND_ATTEMPTS, false)),
+    warmDue: warmEarliest ? latest([warmEarliest, warmAllowedFrom(repo, guard)]) : undefined,
     coldDue: at(repo.earliestUnsent(MAX_SEND_ATTEMPTS, true)),
     coldAllowedFrom: coldAllowedFrom(repo, guard),
   });

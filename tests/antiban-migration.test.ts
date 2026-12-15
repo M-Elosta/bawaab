@@ -86,6 +86,8 @@ describe("anti-ban migrations keep existing data unchanged", () => {
     ]);
     // 008: a new, empty table for approvals and rejections waiting their turn.
     expect(db.prepare("SELECT COUNT(*) AS n FROM group_ops").get()).toEqual({ n: 0 });
+    // 010: nothing existing is cancelled.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE cancelled_at IS NOT NULL").get()).toEqual({ n: 0 });
     // 009: blacklist counts filled in from the history already there.
     expect(db.prepare("SELECT value, hits, last_hit_at FROM blacklist ORDER BY id").all()).toEqual([
       { value: "97400000099", hits: 0, last_hit_at: null },

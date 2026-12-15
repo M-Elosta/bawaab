@@ -27,15 +27,18 @@ export interface Timing {
   quietHours: { start: string; end: string };
   /** Minutes between two cold messages (intros, reminders: people who haven't messaged the bot). */
   coldGapMin: Range;
-  /** Minutes a warm message (a reply to someone who messaged the bot) waits before it goes out. */
+  /** Minutes a warm message (a reply to someone who messaged the bot) waits before it goes out, and between two of them. */
   warmDelayMin: Range;
+  /** When sending starts again after any pause (quiet hours, a hold, a lock): the first cold message goes this many minutes later. */
+  releaseColdMin: Range;
 }
 
 /** Defaults for the sending rules added later, so older saved timing keeps working. */
-export const SENDING_DEFAULTS: Pick<Timing, "quietHours" | "coldGapMin" | "warmDelayMin"> = {
+export const SENDING_DEFAULTS: Pick<Timing, "quietHours" | "coldGapMin" | "warmDelayMin" | "releaseColdMin"> = {
   quietHours: { start: "23:00", end: "08:00" },
-  coldGapMin: { min: 10, max: 180 },
+  coldGapMin: { min: 60, max: 180 },
   warmDelayMin: { min: 3, max: 20 },
+  releaseColdMin: { min: 0, max: 180 },
 };
 
 export const TIMING_LIMITS = {
@@ -46,7 +49,9 @@ export const TIMING_LIMITS = {
   reminderCount: { min: 0, max: 3 },
   replyDeadlineHours: { min: 6, max: 720 },
   maxPerDay: { min: 1, max: 1000 },
-  coldGapMin: { min: 1, max: 1440 },
+  // Cold messages (to people who haven't written) are always at least an hour apart.
+  coldGapMin: { min: 60, max: 1440 },
+  releaseColdMin: { min: 0, max: 1440 },
   warmDelayMin: { min: 0, max: 240 },
 } as const;
 
@@ -117,6 +122,7 @@ const LABELS: Record<keyof Timing, string> = {
   quietHours: "Quiet hours",
   coldGapMin: "Gap between cold messages (minutes)",
   warmDelayMin: "Delay before a warm message (minutes)",
+  releaseColdMin: "First cold message after a pause (minutes)",
 };
 
 /** The settings page asks for whole days: "Close requests after [3] days with no reply". */
@@ -135,9 +141,9 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     if (n < lim.min || n > lim.max) errors.push(`${label}: must be between ${lim.min} and ${lim.max}.`);
     return n;
   };
-  const range = (key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin"): Range => {
+  const range = (key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin" | "releaseColdMin"): Range => {
     // The sending-rule ranges came later: missing from a form or an old export means the default.
-    if ((key === "coldGapMin" || key === "warmDelayMin") && input[`${key}_min`] === undefined && input[`${key}_max`] === undefined) {
+    if ((key === "coldGapMin" || key === "warmDelayMin" || key === "releaseColdMin") && input[`${key}_min`] === undefined && input[`${key}_max`] === undefined) {
       return { ...SENDING_DEFAULTS[key] };
     }
     const lim = TIMING_LIMITS[key];
@@ -167,6 +173,7 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     quietHours: clockPair(),
     coldGapMin: range("coldGapMin"),
     warmDelayMin: range("warmDelayMin"),
+    releaseColdMin: range("releaseColdMin"),
   };
   if (timing.reminderCount > 0 && timing.reminderAfterHours * timing.reminderCount >= timing.replyDeadlineHours) {
     errors.push("The last reminder must come before requests close: send fewer reminders, send them sooner, or close requests later.");
@@ -181,10 +188,16 @@ export function parseStoredTiming(json: string | undefined, defaults: Timing): T
     const v = JSON.parse(json) as Partial<Timing>;
     const flat: Record<string, string> = {};
     const merged = { ...defaults, ...v };
-    for (const k of ["introDelaySec", "quietMin", "gapSec", "coldGapMin", "warmDelayMin"] as const) {
+    for (const k of ["introDelaySec", "quietMin", "gapSec", "coldGapMin", "warmDelayMin", "releaseColdMin"] as const) {
       flat[`${k}_min`] = String(merged[k]?.min);
       flat[`${k}_max`] = String(merged[k]?.max);
     }
+    // Saved before cold messages had to be at least an hour apart: use at least an hour
+    // (the saved value itself is left as it is).
+    const coldMin = Number(flat.coldGapMin_min);
+    const coldMax = Number(flat.coldGapMin_max);
+    if (Number.isFinite(coldMin) && coldMin < TIMING_LIMITS.coldGapMin.min) flat.coldGapMin_min = String(TIMING_LIMITS.coldGapMin.min);
+    if (Number.isFinite(coldMax) && coldMax < TIMING_LIMITS.coldGapMin.min) flat.coldGapMin_max = String(TIMING_LIMITS.coldGapMin.min);
     flat.quietStart = String(merged.quietHours?.start);
     flat.quietEnd = String(merged.quietHours?.end);
     for (const k of ["reminderAfterHours", "reminderCount", "replyDeadlineHours", "maxPerDay"] as const) flat[k] = String(merged[k]);
@@ -211,6 +224,7 @@ export function advancedTimingChanged(t: Timing, defaults: Timing): boolean {
     t.quietHours.start !== defaults.quietHours.start ||
     t.quietHours.end !== defaults.quietHours.end ||
     !same(t.coldGapMin, defaults.coldGapMin) ||
-    !same(t.warmDelayMin, defaults.warmDelayMin)
+    !same(t.warmDelayMin, defaults.warmDelayMin) ||
+    !same(t.releaseColdMin, defaults.releaseColdMin)
   );
 }

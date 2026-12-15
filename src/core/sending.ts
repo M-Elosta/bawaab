@@ -81,3 +81,48 @@ export function nextSendTime(input: {
 export function typingMs(text: string): number {
   return Math.min(12_000, Math.max(2_000, Math.round(Array.from(text).length * 30)));
 }
+
+export interface WaitingMessage {
+  id: number;
+  cold: boolean;
+  /** Its own send time: not_before, or when it was queued. */
+  due: Date;
+}
+
+/**
+ * About when each waiting message would go out, for the Status page. Uses the
+ * middle of each range: replies one warm gap apart, cold messages one cold gap
+ * apart, starting at `startAt` (after a pause, the first reply one warm gap later
+ * and the first cold message one "first cold" delay later). Quiet hours push a
+ * time to their end plus the same spacing. An estimate, not a promise.
+ */
+export function projectSends(input: {
+  tz: string;
+  quiet: QuietHours;
+  messages: readonly WaitingMessage[];
+  startAt: Date;
+  /** True when sending is paused or held now: the spacing after a pause applies at `startAt`. */
+  afterPause: boolean;
+  nextWarmAt?: Date | undefined;
+  nextColdAt?: Date | undefined;
+  warmGapMin: number;
+  coldGapMin: number;
+  firstColdMin: number;
+}): Map<number, Date> {
+  const out = new Map<number, Date>();
+  const plus = (d: Date, min: number) => new Date(d.getTime() + min * 60_000);
+  const latest = (...ds: (Date | undefined)[]) => ds.filter((d): d is Date => !!d).reduce((a, b) => (b > a ? b : a));
+  const chain = (cold: boolean, gap: number, first: number, next: Date | undefined) => {
+    let t = latest(input.afterPause ? plus(input.startAt, first) : input.startAt, next);
+    for (const m of input.messages.filter((x) => x.cold === cold)) {
+      let at = latest(t, m.due);
+      const quietEnd = quietHoursEnd(at, input.tz, input.quiet);
+      if (quietEnd) at = plus(quietEnd, first);
+      out.set(m.id, at);
+      t = plus(at, gap);
+    }
+  };
+  chain(false, input.warmGapMin, input.warmGapMin, input.nextWarmAt);
+  chain(true, input.coldGapMin, input.firstColdMin, input.nextColdAt);
+  return out;
+}

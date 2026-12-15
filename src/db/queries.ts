@@ -548,22 +548,58 @@ export class Repo {
 
   /**
    * The next message ready to send (not before its time, not failed too often):
-   * warm messages first, then cold ones (only if `allowCold`), oldest first.
+   * warm messages first (only if `allowWarm`), then cold ones (only if `allowCold`), oldest first.
    */
-  nextUnsent(maxAttempts: number, allowCold = true): OutboxMessage | undefined {
+  nextUnsent(maxAttempts: number, allowCold = true, allowWarm = true): OutboxMessage | undefined {
+    if (!allowCold && !allowWarm) return undefined;
+    const only = !allowCold ? " AND cold = 0" : !allowWarm ? " AND cold = 1" : "";
     const row = this.db
       .prepare(
-        `SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${allowCold ? "" : " AND cold = 0"}
+        `SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${only}
          ORDER BY cold, id LIMIT 1`,
       )
       .get(maxAttempts, this.nowIso()) as Row | undefined;
     return row ? toOutbox(row) : undefined;
   }
 
+  /** Every message still waiting (not sent, not cancelled, not given up on), oldest first. */
+  listUnsent(maxAttempts: number): OutboxMessage[] {
+    return (
+      this.db.prepare("SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? ORDER BY cold, id").all(maxAttempts) as Row[]
+    ).map(toOutbox);
+  }
+
+  /**
+   * Messages that have been due for longer than until `cutoffIso` get a fresh delay
+   * (from now) instead of going out right away. Returns how many.
+   */
+  refreshStale(maxAttempts: number, cutoffIso: string, delayMs: (cold: boolean) => number): number {
+    const rows = this.db
+      .prepare(
+        "SELECT id, cold FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND COALESCE(not_before, created_at) < ?",
+      )
+      .all(maxAttempts, cutoffIso) as { id: number; cold: number }[];
+    const update = this.db.prepare("UPDATE outbox SET not_before = ? WHERE id = ?");
+    const now = this.now().getTime();
+    for (const r of rows) update.run(new Date(now + delayMs(r.cold === 1)).toISOString(), r.id);
+    return rows.length;
+  }
+
+  /** Cancel waiting messages of these kinds (kept, marked cancelled). Returns what was cancelled. */
+  cancelUnsent(kinds: readonly OutboxKind[]): { id: number; kind: OutboxKind; applicationId: number | null }[] {
+    if (kinds.length === 0) return [];
+    const rows = this.db
+      .prepare(`SELECT id, kind, application_id FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND kind IN (${kinds.map(() => "?").join(",")})`)
+      .all(...kinds) as { id: number; kind: OutboxKind; application_id: number | null }[];
+    const update = this.db.prepare("UPDATE outbox SET cancelled_at = ? WHERE id = ?");
+    for (const r of rows) update.run(this.nowIso(), r.id);
+    return rows.map((r) => ({ id: r.id, kind: r.kind, applicationId: r.application_id }));
+  }
+
   /** The earliest time a waiting warm or cold message may go (its not_before, or when it was queued). */
   earliestUnsent(maxAttempts: number, cold: boolean): string | undefined {
     const row = this.db
-      .prepare("SELECT MIN(COALESCE(not_before, created_at)) AS t FROM outbox WHERE sent_at IS NULL AND attempts < ? AND cold = ?")
+      .prepare("SELECT MIN(COALESCE(not_before, created_at)) AS t FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND cold = ?")
       .get(maxAttempts, cold ? 1 : 0) as { t: string | null };
     return row.t ?? undefined;
   }
@@ -571,7 +607,7 @@ export class Repo {
   /** Warm messages queued without a send time get one: when they were queued plus `delayMs()`. */
   scheduleWarm(maxAttempts: number, delayMs: () => number): number {
     const rows = this.db
-      .prepare("SELECT id, created_at FROM outbox WHERE sent_at IS NULL AND attempts < ? AND cold = 0 AND not_before IS NULL")
+      .prepare("SELECT id, created_at FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND cold = 0 AND not_before IS NULL")
       .all(maxAttempts) as { id: number; created_at: string }[];
     const update = this.db.prepare("UPDATE outbox SET not_before = ? WHERE id = ?");
     for (const r of rows) update.run(new Date(new Date(r.created_at).getTime() + delayMs()).toISOString(), r.id);
@@ -586,6 +622,10 @@ export class Repo {
   getOutbox(id: number): OutboxMessage | undefined {
     const row = this.db.prepare("SELECT * FROM outbox WHERE id = ?").get(id) as Row | undefined;
     return row ? toOutbox(row) : undefined;
+  }
+
+  setOutboxNotBefore(id: number, notBefore: string): void {
+    this.db.prepare("UPDATE outbox SET not_before = ? WHERE id = ?").run(notBefore, id);
   }
 
   markSent(id: number): void {
@@ -648,21 +688,21 @@ export class Repo {
   /** This application's messages still waiting to be sent (not given up on). */
   pendingForApplication(applicationId: number, maxAttempts: number): { kind: OutboxKind; sendAfter: string }[] {
     const rows = this.db
-      .prepare("SELECT kind, not_before, created_at FROM outbox WHERE application_id = ? AND sent_at IS NULL AND attempts < ? ORDER BY id")
+      .prepare("SELECT kind, not_before, created_at FROM outbox WHERE application_id = ? AND sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? ORDER BY id")
       .all(applicationId, maxAttempts) as { kind: OutboxKind; not_before: string | null; created_at: string }[];
     return rows.map((r) => ({ kind: r.kind, sendAfter: r.not_before ?? r.created_at }));
   }
 
   countUnsent(maxAttempts: number): number {
-    return (this.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at IS NULL AND attempts < ?").get(maxAttempts) as { n: number }).n;
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ?").get(maxAttempts) as { n: number }).n;
   }
 
   countFailed(maxAttempts: number): number {
-    return (this.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at IS NULL AND attempts >= ?").get(maxAttempts) as { n: number }).n;
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts >= ?").get(maxAttempts) as { n: number }).n;
   }
 
   hasUnsent(applicationId: number, kind: OutboxKind): boolean {
-    return !!this.db.prepare("SELECT 1 FROM outbox WHERE application_id = ? AND kind = ? AND sent_at IS NULL").get(applicationId, kind);
+    return !!this.db.prepare("SELECT 1 FROM outbox WHERE application_id = ? AND kind = ? AND sent_at IS NULL AND cancelled_at IS NULL").get(applicationId, kind);
   }
 
   // ── Conversation ─────────────────────────────────────────────────────────

@@ -42,8 +42,12 @@ const wa = new BaileysWhatsApp({
   events: {
     onJoinRequest: (event) => bot?.handleJoinRequest(event),
     onParticipantsAdded: (event) => bot?.handleParticipantsAdded(event),
-    // A freshly linked number starts its warm-up (low daily cap, rising over 14 days).
-    onNewLink: () => settings?.startWarmup(),
+    // A freshly linked number starts its warm-up (low daily cap, rising over 14 days),
+    // and sending waits until someone presses "Start sending".
+    onNewLink: () => {
+      settings?.startWarmup();
+      protection?.onNewLink();
+    },
     onText: (message) => bot?.handleText(message),
     // Anti-ban: warning signs for the ban-risk score, and WhatsApp's reach-out lock (463).
     onDisconnected: (statusCode) => protection?.onDisconnected(statusCode),
@@ -94,6 +98,11 @@ const daily = new DailyScheduler({ repo, bot, wa, config, settings, logger });
 daily.start();
 
 const server = startServer(createApp({ repo, bot, wa, settings, config, logger, protection }), config.HOST, config.PORT, logger);
+
+// Before connecting: nothing goes out for 15 minutes, and intros or reminders still
+// queued from before are cancelled (they would go to people who haven't written).
+protection.onStart();
+bot.cancelQueuedColdOnStart();
 
 await wa.start();
 

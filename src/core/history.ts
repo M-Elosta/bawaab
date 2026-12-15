@@ -41,7 +41,7 @@ const KIND_LABELS: Record<string, string> = {
   summary: "Summary",
 };
 
-function kindLabel(kind: string): string {
+export function kindLabel(kind: string): string {
   return KIND_LABELS[kind] ?? "Message";
 }
 
@@ -143,6 +143,8 @@ export function describeEvent(e: HistoryEvent): HistoryLine | undefined {
       return line(`Added to the blacklist by ${by(e.actor)}`, /^phone /.test(e.detail ?? "") ? "phone number" : /andrew/i.test(e.detail ?? "") ? "Andrew ID" : undefined);
     case "whatsapp_error":
       return line("WhatsApp error", detail);
+    case "message_cancelled":
+      return line(`${kindLabel(e.detail ?? "message")} cancelled: the bot restarted, and it would have gone to someone who hasn't written yet`);
     case "whatsapp_rejected":
       return line("Rejected in WhatsApp");
     case "whatsapp_reject_failed":

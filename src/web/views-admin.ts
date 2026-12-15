@@ -79,11 +79,37 @@ export interface StatusData {
   protection?: ProtectionStatus | undefined;
   /** Approvals and rejections waiting for WhatsApp's limits. */
   groupOps: { waiting: number; nextAt?: string | undefined };
+  /** Every waiting message: what, to whom (an applicant number, never their text), and about when (ISO). */
+  waitingList?: { kind: string; to: string; cold: boolean; at: string | undefined }[] | undefined;
   notice?: string | undefined;
   error?: string | undefined;
 }
 
 const RISK_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", critical: "Critical" };
+
+/** After a new link or a logout: sending waits for "Start sending". */
+function gateSection(ctx: PageContext, p: ProtectionStatus | undefined): Html {
+  if (!p?.gate) return html``;
+  return html`<p class="warning" role="alert"><strong>Sending paused until you press Start sending.</strong> ${
+    p.gate.reason === "new_link" ? "A phone was linked" : "WhatsApp logged the bot out"
+  } at ${formatLocal(p.gate.since, ctx.tz)}. Nothing goes out (messages, approvals, rejections) until then. Check the waiting messages below first.</p>
+${
+  ctx.role === "user"
+    ? html`<form method="post" action="/status/start"><button type="submit">Start sending</button> <small>Nothing goes out for 15 minutes after you press it; then messages go out slowly, one by one.</small></form>`
+    : ""
+}`;
+}
+
+function waitingSection(ctx: PageContext, list: StatusData["waitingList"]): Html {
+  if (!list || list.length === 0) return html``;
+  return html`<div class="scroll"><table>
+  <caption>Waiting messages (${list.length}): about when each would go out</caption>
+  <thead><tr><th scope="col">Message</th><th scope="col">To</th><th scope="col">Kind</th><th scope="col">About when</th></tr></thead>
+  <tbody>${list.map(
+    (m) => html`<tr><td>${m.kind}</td><td>${m.to}</td><td>${m.cold ? "cold (hasn't written to the bot)" : "warm (a reply)"}</td><td>${m.at ? formatLocal(m.at, ctx.tz) : "not scheduled"}</td></tr>`,
+  )}</tbody>
+</table></div>`;
+}
 
 function protectionSection(ctx: PageContext, p: ProtectionStatus | undefined, groupOps: StatusData["groupOps"]): Html {
   return html`<h2>Ban protection</h2>
@@ -94,7 +120,7 @@ ${
   <dt>Why</dt><dd><ul>${p.reasons.map((r) => html`<li>${r}</li>`)}</ul></dd>
   <dt>What happens</dt><dd>${p.recommendation}</dd>
   ${p.newContactsBlockedUntil ? html`<dt>New contacts</dt><dd>New contacts blocked until ${formatLocal(p.newContactsBlockedUntil, ctx.tz)}. Replies to people who wrote still go out.</dd>` : ""}
-  ${p.reconnectHoldUntil ? html`<dt>After reconnecting</dt><dd>No intros or reminders until ${formatLocal(p.reconnectHoldUntil, ctx.tz)}.</dd>` : ""}
+  ${p.reconnectHoldUntil ? html`<dt>After connecting</dt><dd>Nothing goes out until ${formatLocal(p.reconnectHoldUntil, ctx.tz)}, replies included.</dd>` : ""}
 </dl>
 ${
   p.pausedAt
@@ -154,6 +180,7 @@ ${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}`;
 ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are screened</a></p>` : ""}
 
 <h2>Outbox</h2>
+${gateSection(ctx, d.protection)}
 <dl class="fields">
   ${d.outbox.quietUntil ? html`<dt>Quiet hours</dt><dd>Quiet hours until ${formatClock(d.outbox.quietUntil, ctx.tz)}</dd>` : ""}
   <dt>Messages waiting</dt><dd>${d.outbox.waiting}</dd>
@@ -162,6 +189,7 @@ ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are scre
   ${d.outbox.warmupDay ? html`<dt>Warm-up</dt><dd>day ${d.outbox.warmupDay} of 14, today's cap ${d.outbox.maxPerDay}</dd>` : ""}
   <dt>Failed (gave up)</dt><dd>${d.outbox.failed}</dd>
 </dl>
+${waitingSection(ctx, d.waitingList)}
 
 ${protectionSection(ctx, d.protection, d.groupOps)}
 
@@ -399,7 +427,7 @@ export function formatMinutes(total: number): string {
   return m === 0 ? part(h, "hour") : `${part(h, "hour")} ${part(m, "minute")}`;
 }
 
-function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin", label: string, r: { min: number; max: number }): Html {
+function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin" | "releaseColdMin", label: string, r: { min: number; max: number }): Html {
   const lim = TIMING_LIMITS[key];
   return html`<fieldset>
   <legend>${label}</legend>
@@ -455,7 +483,9 @@ export function timingPage(
     ${rangeInputs("coldGapMin", "Gap between cold messages: intros and reminders, to people who haven't written to the bot (minutes)", t.coldGapMin)}
     <p><small>Now ${formatMinutes(t.coldGapMin.min)} to ${formatMinutes(t.coldGapMin.max)}.</small></p>
     ${rangeInputs("warmDelayMin", "Delay before a warm message: replies to someone who wrote to the bot, like \"received\" and your messages from the dashboard (minutes)", t.warmDelayMin)}
-    <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones.</small></p>
+    <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones, and never closer than this to each other.</small></p>
+    ${rangeInputs("releaseColdMin", "When sending starts again after any pause (quiet hours, Start sending, a hold or lock ending): the first cold message goes this many minutes later (minutes)", t.releaseColdMin)}
+    <p><small>Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together.</small></p>
     <label for="reminderAfterHours">Hours before the first reminder (each next reminder comes the same time later)</label>
     <input id="reminderAfterHours" name="reminderAfterHours" type="number" min="${TIMING_LIMITS.reminderAfterHours.min}" max="${TIMING_LIMITS.reminderAfterHours.max}" value="${t.reminderAfterHours}" required>
     <fieldset>

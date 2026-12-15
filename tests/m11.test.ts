@@ -208,8 +208,9 @@ describe("retention and reminders", () => {
 describe("outbox gap", () => {
   it("waits a fresh random gap since the last message sent", async () => {
     const t = setup();
+    // A warm message, then a cold one (cold messages have their own, longer gap; none sent yet).
     t.repo.enqueue({ kind: "summary", toJid: "a@s.whatsapp.net", body: "1", applicationId: null });
-    t.repo.enqueue({ kind: "summary", toJid: "b@s.whatsapp.net", body: "2", applicationId: null });
+    t.repo.enqueue({ kind: "intro", toJid: "b@s.whatsapp.net", body: "2", applicationId: null });
     t.advance(20 * 60_000); // past the warm delay (at most 20 minutes)
     await t.outbox.step(); // nothing sent before: no gap, only "typing..." (2 s minimum)
     expect(t.sleeps).toEqual([2_000]);
