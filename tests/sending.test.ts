@@ -103,8 +103,9 @@ describe("the outbox follows the sending rules", () => {
 
   it("keeps a long gap between cold messages: 1 to 3 hours", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     for (const lid of ["1@lid", "2@lid"]) await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: lid, action: "created" });
-    t.advance(2 * 60_000); // past the intro delay
+    t.advance(2 * 60_000); // past the opener delay
     expect(await t.outbox.step()).toBe("sent");
     const firstAt = t.clock.now.getTime();
     // random 0.5: the middle of 60 to 180 minutes = 120 minutes.
@@ -120,6 +121,7 @@ describe("the outbox follows the sending rules", () => {
 
   it("warm messages wait 3 to 20 minutes and go before cold ones", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     t.repo.enqueue({ kind: "message", toJid: "2@lid", body: "hello from the dashboard", applicationId: null });
     expect(await t.outbox.step()).toBe("waiting");

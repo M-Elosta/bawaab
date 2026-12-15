@@ -624,6 +624,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         },
         protection: deps.protection?.status(),
         waitingList: waitingList(now, timing),
+        openers: deps.protection?.openerStatus(timing, config.TZ),
         groupOps: { waiting: ops.length, nextAt: nextOp },
         ...(done === "resumed" ? { notice: "Sending resumed." } : done === "started" ? { notice: "Sending started. Nothing goes out for 15 minutes; then messages go out slowly, one by one." } : {}),
       }),

@@ -583,9 +583,9 @@ export class Repo {
    * The next message ready to send (not before its time, not failed too often):
    * warm messages first (only if `allowWarm`), then cold ones (only if `allowCold`), oldest first.
    */
-  nextUnsent(maxAttempts: number, allowCold = true, allowWarm = true): OutboxMessage | undefined {
+  nextUnsent(maxAttempts: number, allowCold = true, allowWarm = true, allowOpeners = true): OutboxMessage | undefined {
     if (!allowCold && !allowWarm) return undefined;
-    const only = !allowCold ? " AND cold = 0" : !allowWarm ? " AND cold = 1" : "";
+    const only = (!allowCold ? " AND cold = 0" : !allowWarm ? " AND cold = 1" : "") + (allowOpeners ? "" : ` AND ${KIND_SQL} != 'opener'`);
     const row = this.db
       .prepare(
         `SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${only}
@@ -680,6 +680,21 @@ export class Repo {
     const where = [...(list.length ? [`requester_jid IN (${list.map(() => "?").join(",")})`] : []), ...(phone ? ["phone = ?"] : [])];
     if (where.length === 0) return false;
     return !!this.db.prepare(`SELECT 1 FROM applications WHERE state = 'APPROVED' AND (${where.join(" OR ")}) LIMIT 1`).get(...list, ...(phone ? [phone] : []));
+  }
+
+  /** Openers sent since then (to count today's). */
+  countOpenersSentSince(iso: string): number {
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM outbox WHERE ${KIND_SQL} = 'opener' AND sent_at >= ?`).get(iso) as { n: number }).n;
+  }
+
+  /** The latest openers sent, with when the person first wrote after (for the reply rate). */
+  sentOpeners(limit = 50): { sentAt: string; repliedAt: string | null }[] {
+    return this.db
+      .prepare(
+        `SELECT o.sent_at AS sentAt, a.replied_at AS repliedAt FROM outbox o LEFT JOIN applications a ON a.id = o.application_id
+         WHERE ${KIND_SQL.replace(/purpose|kind/g, (c) => `o.${c}`)} = 'opener' AND o.sent_at IS NOT NULL ORDER BY o.sent_at DESC LIMIT ?`,
+      )
+      .all(limit) as { sentAt: string; repliedAt: string | null }[];
   }
 
   /** Cancel waiting messages of these kinds (kept, marked cancelled). Returns what was cancelled. */

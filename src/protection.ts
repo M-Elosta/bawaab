@@ -8,10 +8,28 @@ import { ReconnectHold } from "./antiban/reconnect.ts";
 import { TimelockGuard, type TimelockState } from "./antiban/timelock.ts";
 import type { GroupOpErrorCode } from "./antiban/group-ops.ts";
 import type { SendGuard } from "./bot/outbox.ts";
+import { MIN_REPLY_RATE, OPENER_PAUSE_MS, openersPerDay, REPLY_SAMPLE, replyRate } from "./antiban/new-contacts.ts";
+import { localDate, nextDate, startOfLocalDay } from "./core/time.ts";
+import type { Timing } from "./core/timing.ts";
 import type { Repo } from "./db/queries.ts";
 import type { Logger } from "./logger.ts";
 
 const STATE_KEY = "antiban_state";
+/** When a phone was last freshly linked (fewer openers a day for a while). */
+export const NEW_LINK_KEY = "new_link_at";
+const OPENER_PAUSE_KEY = "openers_paused_until";
+const OPENER_PAUSE_SAMPLE_KEY = "openers_paused_for";
+
+export interface OpenerStatus {
+  sentToday: number;
+  cap: number;
+  /** Share of the last 10 openers that got a reply, or undefined until there are 10. */
+  replyRate: number | undefined;
+  /** Openers paused for too few replies until then (ISO). */
+  pausedUntil: string | undefined;
+  /** Openers wait until then: the pause, or tomorrow when today's limit is reached. */
+  blockedUntil: Date | undefined;
+}
 
 interface Saved {
   health?: HealthState;
@@ -147,9 +165,57 @@ export class Protection implements SendGuard {
     this.save();
   }
 
-  /** A phone was freshly linked (QR scan): sending waits for "Start sending". */
+  /** A phone was freshly linked (QR scan): sending waits for "Start sending", and fewer openers a day for a while. */
   onNewLink(): void {
+    this.repo.setMeta(NEW_LINK_KEY, this.repo.now().toISOString());
     this.closeGate("new_link");
+  }
+
+  // ── Openers (first messages to strangers) ──
+
+  /**
+   * Today's opener count, limit and reply rate. Fewer than 30% of the last 10
+   * openers got a reply: openers pause for 24 hours (with an alert).
+   */
+  openerStatus(timing: Timing, tz: string): OpenerStatus {
+    const now = this.repo.now().getTime();
+    const newLink = this.repo.getMeta(NEW_LINK_KEY) ?? this.repo.getMeta("warmup_started_at");
+    const cap = openersPerDay(now, newLink ? new Date(newLink).getTime() : undefined, timing);
+    const dayStart = startOfLocalDay(localDate(new Date(now), tz), tz);
+    const sentToday = this.repo.countOpenersSentSince(dayStart.toISOString());
+    const rate = replyRate(
+      this.repo.sentOpeners().map((o) => ({ sentAt: new Date(o.sentAt).getTime(), repliedAt: o.repliedAt ? new Date(o.repliedAt).getTime() : null })),
+      now,
+    );
+    let pausedUntil = this.repo.getMeta(OPENER_PAUSE_KEY);
+    if (pausedUntil && new Date(pausedUntil).getTime() <= now) pausedUntil = undefined;
+    const lastPauseRate = this.repo.getMeta(OPENER_PAUSE_SAMPLE_KEY);
+    const sample = this.repo.sentOpeners(1)[0]?.sentAt;
+    // Pause once per sample: after a pause, wait for a newer opener before judging again.
+    if (rate !== undefined && rate < MIN_REPLY_RATE && !pausedUntil && lastPauseRate !== sample) {
+      pausedUntil = new Date(now + OPENER_PAUSE_MS).toISOString();
+      this.repo.setMeta(OPENER_PAUSE_KEY, pausedUntil);
+      if (sample) this.repo.setMeta(OPENER_PAUSE_SAMPLE_KEY, sample);
+      this.logger.warn({ rate }, "openers paused: too few replies");
+      this.send(
+        `Bawwab: openers paused for 24 hours. Only ${Math.round(rate * 100)}% of the last ${REPLY_SAMPLE} people who got an opener replied (at least ${Math.round(MIN_REPLY_RATE * 100)}% is needed). Replies still go out.`,
+      );
+    }
+    const capReached = sentToday >= cap;
+    const nextDay = startOfLocalDay(nextDate(localDate(new Date(now), tz)), tz);
+    const blocked = [pausedUntil ? new Date(pausedUntil) : undefined, capReached ? nextDay : undefined].filter((d): d is Date => !!d);
+    return {
+      sentToday,
+      cap,
+      replyRate: rate,
+      pausedUntil,
+      blockedUntil: blocked.length ? new Date(Math.max(...blocked.map((d) => d.getTime()))) : undefined,
+    };
+  }
+
+  /** Openers wait until then (today's limit reached, or paused for too few replies), or undefined. */
+  openersBlockedUntil(timing: Timing, tz: string): Date | undefined {
+    return this.openerStatus(timing, tz).blockedUntil;
   }
 
   private closeGate(reason: GateReason): void {

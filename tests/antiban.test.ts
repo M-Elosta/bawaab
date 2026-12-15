@@ -160,6 +160,7 @@ describe("protection: levels and their actions", () => {
 describe("reach-out lock (463)", () => {
   it("pauses cold messages only; replies still go; resumes 10 minutes after the lock ends", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     t.repo.enqueue({ kind: "message", toJid: "2@lid", body: "a reply", applicationId: null });
     const endsAt = new Date(t.clock.now.getTime() + 30 * MIN);

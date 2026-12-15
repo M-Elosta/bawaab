@@ -31,15 +31,52 @@ export interface Timing {
   warmDelayMin: Range;
   /** When sending starts again after any pause (quiet hours, a hold, a lock): the first cold message goes this many minutes later. */
   releaseColdMin: Range;
+  /** Minutes after a join request before the opener goes (if they haven't written). */
+  openerDelayMin: Range;
+  /** An opener that would fall in the quiet hours goes this many minutes after they end instead (never exactly at the end). */
+  morningMin: Range;
+  /** Seconds before an applicant's message is marked as read. */
+  readDelaySec: Range;
+  /** Seconds between two approvals or rejections in WhatsApp. */
+  groupOpGapSec: Range;
+  /** Openers a day in the first `newNumberDays` days after a new link, and after that. */
+  openersPerDayNew: number;
+  openersPerDay: number;
+  newNumberDays: number;
 }
 
 /** Defaults for the sending rules added later, so older saved timing keeps working. */
-export const SENDING_DEFAULTS: Pick<Timing, "quietHours" | "coldGapMin" | "warmDelayMin" | "releaseColdMin"> = {
+export const SENDING_DEFAULTS: Pick<
+  Timing,
+  | "quietHours"
+  | "coldGapMin"
+  | "warmDelayMin"
+  | "releaseColdMin"
+  | "openerDelayMin"
+  | "morningMin"
+  | "readDelaySec"
+  | "groupOpGapSec"
+  | "openersPerDayNew"
+  | "openersPerDay"
+  | "newNumberDays"
+> = {
   quietHours: { start: "23:00", end: "08:00" },
   coldGapMin: { min: 60, max: 180 },
   warmDelayMin: { min: 3, max: 20 },
   releaseColdMin: { min: 0, max: 180 },
+  openerDelayMin: { min: 30, max: 180 },
+  morningMin: { min: 5, max: 180 },
+  // A bell curve centred on 30 seconds.
+  readDelaySec: { min: 5, max: 55 },
+  groupOpGapSec: { min: 30, max: 120 },
+  openersPerDayNew: 3,
+  openersPerDay: 5,
+  newNumberDays: 14,
 };
+
+/** Ranges added after the first version: missing from a form or an old export means the default. */
+const NEWER_RANGES = ["coldGapMin", "warmDelayMin", "releaseColdMin", "openerDelayMin", "morningMin", "readDelaySec", "groupOpGapSec"] as const;
+const NEWER_NUMBERS = ["openersPerDayNew", "openersPerDay", "newNumberDays"] as const;
 
 export const TIMING_LIMITS = {
   introDelaySec: { min: 0, max: 3600 },
@@ -52,6 +89,14 @@ export const TIMING_LIMITS = {
   // Cold messages (to people who haven't written) are always at least an hour apart.
   coldGapMin: { min: 60, max: 1440 },
   releaseColdMin: { min: 0, max: 1440 },
+  openerDelayMin: { min: 0, max: 1440 },
+  // Never exactly when the quiet hours end.
+  morningMin: { min: 1, max: 600 },
+  readDelaySec: { min: 5, max: 120 },
+  groupOpGapSec: { min: 10, max: 3600 },
+  openersPerDayNew: { min: 0, max: 50 },
+  openersPerDay: { min: 0, max: 100 },
+  newNumberDays: { min: 0, max: 60 },
   warmDelayMin: { min: 0, max: 240 },
 } as const;
 
@@ -123,6 +168,13 @@ const LABELS: Record<keyof Timing, string> = {
   coldGapMin: "Gap between cold messages (minutes)",
   warmDelayMin: "Delay before a warm message (minutes)",
   releaseColdMin: "First cold message after a pause (minutes)",
+  openerDelayMin: "Opener after a join request (minutes)",
+  morningMin: "Opener after the quiet hours end (minutes)",
+  readDelaySec: "Read receipts (seconds)",
+  groupOpGapSec: "Between approvals and rejections (seconds)",
+  openersPerDayNew: "Openers a day for a new number",
+  openersPerDay: "Openers a day",
+  newNumberDays: "Days a number counts as new",
 };
 
 /** The settings page asks for whole days: "Close requests after [3] days with no reply". */
@@ -141,16 +193,22 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     if (n < lim.min || n > lim.max) errors.push(`${label}: must be between ${lim.min} and ${lim.max}.`);
     return n;
   };
-  const range = (key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin" | "releaseColdMin"): Range => {
-    // The sending-rule ranges came later: missing from a form or an old export means the default.
-    if ((key === "coldGapMin" || key === "warmDelayMin" || key === "releaseColdMin") && input[`${key}_min`] === undefined && input[`${key}_max`] === undefined) {
-      return { ...SENDING_DEFAULTS[key] };
+  const range = (key: "introDelaySec" | "quietMin" | "gapSec" | (typeof NEWER_RANGES)[number]): Range => {
+    // Ranges added later: missing from a form or an old export means the default.
+    if ((NEWER_RANGES as readonly string[]).includes(key) && input[`${key}_min`] === undefined && input[`${key}_max`] === undefined) {
+      return { ...SENDING_DEFAULTS[key as (typeof NEWER_RANGES)[number]] };
+    }
+    // The intro delay is no longer used (the opener has its own delay) and no longer on the Timing page.
+    if (key === "introDelaySec" && input.introDelaySec_min === undefined && input.introDelaySec_max === undefined) {
+      return { min: 20, max: 90 };
     }
     const lim = TIMING_LIMITS[key];
     const r = { min: num(`${key}_min`, `${LABELS[key]}, from`, lim), max: num(`${key}_max`, `${LABELS[key]}, to`, lim) };
     if (r.min > r.max) errors.push(`${LABELS[key]}: "from" can't be more than "to".`);
     return r;
   };
+  const newerNum = (key: (typeof NEWER_NUMBERS)[number]): number =>
+    input[key] === undefined ? SENDING_DEFAULTS[key] : num(key, LABELS[key], TIMING_LIMITS[key]);
   const clockPair = (): Timing["quietHours"] => {
     const start = input.quietStart;
     const end = input.quietEnd;
@@ -163,7 +221,8 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     introDelaySec: range("introDelaySec"),
     quietMin: range("quietMin"),
     gapSec: range("gapSec"),
-    reminderAfterHours: num("reminderAfterHours", LABELS.reminderAfterHours, TIMING_LIMITS.reminderAfterHours),
+    // Reminders are no longer sent; the setting is no longer on the Timing page.
+    reminderAfterHours: input.reminderAfterHours === undefined ? 24 : num("reminderAfterHours", LABELS.reminderAfterHours, TIMING_LIMITS.reminderAfterHours),
     // No reminders are sent any more; the old value is only kept when a form or file still has it.
     reminderCount: input.reminderCount === undefined ? 0 : num("reminderCount", LABELS.reminderCount, TIMING_LIMITS.reminderCount),
     replyDeadlineHours:
@@ -175,6 +234,13 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     coldGapMin: range("coldGapMin"),
     warmDelayMin: range("warmDelayMin"),
     releaseColdMin: range("releaseColdMin"),
+    openerDelayMin: range("openerDelayMin"),
+    morningMin: range("morningMin"),
+    readDelaySec: range("readDelaySec"),
+    groupOpGapSec: range("groupOpGapSec"),
+    openersPerDayNew: newerNum("openersPerDayNew"),
+    openersPerDay: newerNum("openersPerDay"),
+    newNumberDays: newerNum("newNumberDays"),
   };
   if (timing.reminderCount > 0 && timing.reminderAfterHours * timing.reminderCount >= timing.replyDeadlineHours) {
     errors.push("The last reminder must come before requests close: send fewer reminders, send them sooner, or close requests later.");
@@ -189,10 +255,11 @@ export function parseStoredTiming(json: string | undefined, defaults: Timing): T
     const v = JSON.parse(json) as Partial<Timing>;
     const flat: Record<string, string> = {};
     const merged = { ...defaults, ...v };
-    for (const k of ["introDelaySec", "quietMin", "gapSec", "coldGapMin", "warmDelayMin", "releaseColdMin"] as const) {
+    for (const k of ["introDelaySec", "quietMin", "gapSec", ...NEWER_RANGES] as const) {
       flat[`${k}_min`] = String(merged[k]?.min);
       flat[`${k}_max`] = String(merged[k]?.max);
     }
+    for (const k of NEWER_NUMBERS) flat[k] = String(merged[k]);
     // Saved before cold messages had to be at least an hour apart: use at least an hour
     // (the saved value itself is left as it is).
     const coldMin = Number(flat.coldGapMin_min);
@@ -226,6 +293,13 @@ export function advancedTimingChanged(t: Timing, defaults: Timing): boolean {
     t.quietHours.end !== defaults.quietHours.end ||
     !same(t.coldGapMin, defaults.coldGapMin) ||
     !same(t.warmDelayMin, defaults.warmDelayMin) ||
-    !same(t.releaseColdMin, defaults.releaseColdMin)
+    !same(t.releaseColdMin, defaults.releaseColdMin) ||
+    !same(t.openerDelayMin, defaults.openerDelayMin) ||
+    !same(t.morningMin, defaults.morningMin) ||
+    !same(t.readDelaySec, defaults.readDelaySec) ||
+    !same(t.groupOpGapSec, defaults.groupOpGapSec) ||
+    t.openersPerDayNew !== defaults.openersPerDayNew ||
+    t.openersPerDay !== defaults.openersPerDay ||
+    t.newNumberDays !== defaults.newNumberDays
   );
 }

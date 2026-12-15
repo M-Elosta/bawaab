@@ -243,7 +243,7 @@ describe("Settings: Timing tab", () => {
     expect(body).toContain("No reminders: someone who hasn't written gets one short opener");
     expect(body).toMatch(/Send at most <input id="maxPerDay"[^>]*value="60"[^>]*> messages a day/);
     const adv = body.indexOf("<summary>Show advanced settings");
-    for (const id of ["introDelaySec_min", "quietMin_min", "gapSec_min", "reminderAfterHours", "warmup_enabled"]) expect(body.indexOf(`name="${id}"`), id).toBeGreaterThan(adv);
+    for (const id of ["openerDelayMin_min", "quietMin_min", "gapSec_min", "readDelaySec_min", "warmup_enabled"]) expect(body.indexOf(`name="${id}"`), id).toBeGreaterThan(adv);
     expect(body).not.toContain("Advanced settings: changed");
   });
 

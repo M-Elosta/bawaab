@@ -79,6 +79,8 @@ export interface StatusData {
   protection?: ProtectionStatus | undefined;
   /** Approvals and rejections waiting for WhatsApp's limits. */
   groupOps: { waiting: number; nextAt?: string | undefined };
+  /** Openers (first messages to strangers): today's count and limit, the reply rate, a pause. */
+  openers?: { sentToday: number; cap: number; replyRate: number | undefined; pausedUntil: string | undefined } | undefined;
   /** Every waiting message: what, to whom (an applicant number, never their text), and about when (ISO). */
   waitingList?: { kind: string; to: string; cold: boolean; at: string | undefined }[] | undefined;
   notice?: string | undefined;
@@ -190,6 +192,18 @@ ${gateSection(ctx, d.protection)}
   <dt>Failed (gave up)</dt><dd>${d.outbox.failed}</dd>
 </dl>
 ${waitingSection(ctx, d.waitingList)}
+${
+  d.openers
+    ? html`<h3>Openers (first messages to people who haven't written)</h3>
+<dl class="fields">
+  <dt>Today</dt><dd>${d.openers.sentToday} of ${d.openers.cap} <small>(extra ones wait for tomorrow)</small></dd>
+  <dt>Reply rate</dt><dd>${
+    d.openers.replyRate === undefined ? "not enough openers yet (needs 10 that had a day to get a reply)" : `${Math.round(d.openers.replyRate * 100)}% of the last 10 got a reply`
+  }</dd>
+  ${d.openers.pausedUntil ? html`<dt>Paused</dt><dd>Openers paused until ${formatLocal(d.openers.pausedUntil, ctx.tz)}: fewer than 30% of the last 10 got a reply. Replies still go out.</dd>` : ""}
+</dl>`
+    : ""
+}
 
 ${protectionSection(ctx, d.protection, d.groupOps)}
 
@@ -427,7 +441,9 @@ export function formatMinutes(total: number): string {
   return m === 0 ? part(h, "hour") : `${part(h, "hour")} ${part(m, "minute")}`;
 }
 
-function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin" | "releaseColdMin", label: string, r: { min: number; max: number }): Html {
+function rangeInputs(
+  key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin" | "releaseColdMin" | "openerDelayMin" | "morningMin" | "readDelaySec" | "groupOpGapSec",
+  label: string, r: { min: number; max: number }): Html {
   const lim = TIMING_LIMITS[key];
   return html`<fieldset>
   <legend>${label}</legend>
@@ -468,7 +484,20 @@ export function timingPage(
   <details>
     <summary>Show advanced settings ${d.advancedChanged ? html`<span class="tag">Advanced settings: changed</span>` : ""}</summary>
     <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
-    ${rangeInputs("introDelaySec", "Delay before the intro (seconds)", t.introDelaySec)}
+    ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
+    <p><small>Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</small></p>
+    ${rangeInputs("morningMin", "Opener that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
+    <p><small>Now ${formatMinutes(t.morningMin.min)} to ${formatMinutes(t.morningMin.max)} after the quiet hours end.</small></p>
+    <fieldset>
+      <legend>Openers a day (new contacts)</legend>
+      <label for="openersPerDayNew">For a newly linked number</label>
+      <input id="openersPerDayNew" name="openersPerDayNew" type="number" min="${TIMING_LIMITS.openersPerDayNew.min}" max="${TIMING_LIMITS.openersPerDayNew.max}" value="${t.openersPerDayNew}" required>
+      <label for="newNumberDays">A number counts as new for (days after linking)</label>
+      <input id="newNumberDays" name="newNumberDays" type="number" min="${TIMING_LIMITS.newNumberDays.min}" max="${TIMING_LIMITS.newNumberDays.max}" value="${t.newNumberDays}" required>
+      <label for="openersPerDay">After that</label>
+      <input id="openersPerDay" name="openersPerDay" type="number" min="${TIMING_LIMITS.openersPerDay.min}" max="${TIMING_LIMITS.openersPerDay.max}" value="${t.openersPerDay}" required>
+      <p><small>Extra ones wait for the next day. If fewer than 30% of the last 10 openers get a reply, openers pause for 24 hours.</small></p>
+    </fieldset>
     ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
     ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
     <p><small>Every delay is picked on a bell curve: most picks land near the middle of the range, never outside it.</small></p>
@@ -486,8 +515,8 @@ export function timingPage(
     <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones, and never closer than this to each other.</small></p>
     ${rangeInputs("releaseColdMin", "When sending starts again after any pause (quiet hours, Start sending, a hold or lock ending): the first cold message goes this many minutes later (minutes)", t.releaseColdMin)}
     <p><small>Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together.</small></p>
-    <label for="reminderAfterHours">Hours before the first reminder (each next reminder comes the same time later)</label>
-    <input id="reminderAfterHours" name="reminderAfterHours" type="number" min="${TIMING_LIMITS.reminderAfterHours.min}" max="${TIMING_LIMITS.reminderAfterHours.max}" value="${t.reminderAfterHours}" required>
+    ${rangeInputs("readDelaySec", "Mark an applicant's message as read after (seconds)", t.readDelaySec)}
+    ${rangeInputs("groupOpGapSec", "Between two approvals or rejections in WhatsApp (seconds; at most 3 per 10 minutes)", t.groupOpGapSec)}
     <fieldset>
       <legend>Warm-up for a new number</legend>
       <p>${d.warmup.day ? `Warming up: day ${d.warmup.day} of 14, today's cap is ${d.warmup.cap} messages.` : "Not warming up now."}</p>

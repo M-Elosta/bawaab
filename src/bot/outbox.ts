@@ -43,6 +43,8 @@ export interface SendGuard {
   allBlockedUntil?(): Date | undefined;
   /** A send failed: a warning sign for the ban-risk score. */
   onSendFailed?(error: string): void;
+  /** Openers (first messages to strangers) wait until then: today's limit, or too few replies. */
+  openersBlockedUntil?(timing: Timing, tz: string): Date | undefined;
 }
 
 /** Random whole number of milliseconds between min and max seconds (bell curve, clamped). Pure. */
@@ -171,7 +173,9 @@ export class OutboxWorker {
       this.release(timing, false);
     }
     const lock = guard?.coldBlockedUntil();
-    if (lock && lock.getTime() > repo.now().getTime()) repo.setMeta(COLD_BLOCKED_KEY, "1");
+    const openersBlocked = guard?.openersBlockedUntil?.(timing, config.TZ);
+    const openersAllowed = !openersBlocked || openersBlocked.getTime() <= repo.now().getTime();
+    if ((lock && lock.getTime() > repo.now().getTime()) || !openersAllowed) repo.setMeta(COLD_BLOCKED_KEY, "1");
     else if (repo.getMeta(COLD_BLOCKED_KEY)) {
       repo.deleteMeta(COLD_BLOCKED_KEY);
       this.release(timing, true);
@@ -179,7 +183,7 @@ export class OutboxWorker {
 
     // Sendable for over an hour (beyond its own pacing): a fresh delay instead of going right away.
     for (let i = 0; ; i++) {
-      const first = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow(), this.warmAllowedNow());
+      const first = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow(), this.warmAllowedNow(), openersAllowed);
       if (!first) return "waiting";
       const sendableSince = Math.max(
         new Date(first.notBefore ?? first.createdAt).getTime(),
@@ -207,7 +211,7 @@ export class OutboxWorker {
       repo.setMeta(BLOCKED_KEY, "1");
       return again;
     }
-    const msg = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow(), this.warmAllowedNow());
+    const msg = repo.nextUnsent(MAX_SEND_ATTEMPTS, this.coldAllowedNow(), this.warmAllowedNow(), openersAllowed);
     if (!msg) return "waiting";
 
     if (msg.applicationId !== null && NEEDS_WAITING_REPLY.has(msg.kind)) {
@@ -326,6 +330,8 @@ export function warmAllowedFrom(repo: Repo, guard?: SendGuard): Date | undefined
  */
 export function nextDueAt(repo: Repo, timing: Timing, tz: string, guard?: SendGuard): Date | undefined {
   if (guard?.pausedReason()) return undefined;
+  // Openers held back (today's limit, too few replies): cold messages wait with them.
+  const openers = guard?.openersBlockedUntil?.(timing, tz);
   const at = (iso: string | undefined) => (iso ? new Date(iso) : undefined);
   const warmEarliest = at(repo.earliestUnsent(MAX_SEND_ATTEMPTS, false));
   return nextSendTime({
@@ -334,6 +340,6 @@ export function nextDueAt(repo: Repo, timing: Timing, tz: string, guard?: SendGu
     quiet: timing.quietHours,
     warmDue: warmEarliest ? latest([warmEarliest, warmAllowedFrom(repo, guard)]) : undefined,
     coldDue: at(repo.earliestUnsent(MAX_SEND_ATTEMPTS, true)),
-    coldAllowedFrom: coldAllowedFrom(repo, guard),
+    coldAllowedFrom: latest([coldAllowedFrom(repo, guard), openers]),
   });
 }

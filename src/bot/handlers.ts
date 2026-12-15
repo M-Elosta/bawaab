@@ -3,12 +3,12 @@
 import type { Config } from "../config.ts";
 import type { BotSettings } from "../settings.ts";
 import { primaryValues, readConversation, readForm, renderForm, storableMessage, type Answer } from "../core/form.ts";
-import { gaussianAround, gaussianBetween, pick } from "../core/timing.ts";
+import { gaussianBetween, pick } from "../core/timing.ts";
 import { quietHoursEnd } from "../core/sending.ts";
 import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
 import { localYear } from "../core/time.ts";
 import { TransitionError, type AnswerSource, type Application, type ApplicationUpdate, type NewGroupOp, type Repo } from "../db/queries.ts";
-import { classifyGroupOpError, GROUP_OP_GAP_SEC, GROUP_OP_LIMIT, groupOpWaitUntil, type GroupOpErrorCode } from "../antiban/group-ops.ts";
+import { classifyGroupOpError, GROUP_OP_LIMIT, groupOpWaitUntil, type GroupOpErrorCode } from "../antiban/group-ops.ts";
 import type { Logger } from "../logger.ts";
 import { DEFAULT_TEXTS, renderText, formatDeadline, pickIntro, pickOpener, type GroupTexts } from "../core/texts.ts";
 import {
@@ -51,9 +51,6 @@ export const NUDGE_TEXT = "Thanks for your message. Please send your join reques
 
 /** A join request from someone who wrote to the bot this recently counts as warm. */
 const WARM_CONTACT_MS = 7 * 24 * 60 * 60_000;
-
-/** Read receipts: a bell curve centred on 30 seconds, between 5 and 120. */
-export const READ_DELAY_SEC = { centre: 30, sd: 15, min: 5, max: 120 } as const;
 
 /** A reject while WhatsApp isn't connected is tried again after this long (and every 15 s after). */
 const RETRY_OFFLINE_MS = 60_000;
@@ -131,15 +128,20 @@ export class Bot {
     return this.groupText(app.groupJid, (t) => t[kind].text);
   }
 
-  /** When the opener goes: after a random delay from the join request. */
+  /**
+   * When the opener goes: a random 30 minutes to 3 hours after the join request.
+   * If that falls in the quiet hours, a random time after they end instead
+   * (08:00 to 11:00 by default, never exactly 08:00).
+   */
   private openerSendTime(): string {
-    return this.introSendTime();
+    const { repo, settings, config } = this.deps;
+    const timing = settings.timing();
+    const at = new Date(repo.now().getTime() + pick(timing.openerDelayMin, this.random) * 60_000);
+    const quietEnd = quietHoursEnd(at, config.TZ, timing.quietHours);
+    if (!quietEnd) return at.toISOString();
+    return new Date(quietEnd.getTime() + Math.max(1, pick(timing.morningMin, this.random)) * 60_000).toISOString();
   }
 
-  private introSendTime(): string {
-    const delaySec = pick(this.deps.settings.timing().introDelaySec, this.random);
-    return new Date(this.deps.repo.now().getTime() + delaySec * 1000).toISOString();
-  }
 
   // ── Join requests ────────────────────────────────────────────────────────
 
@@ -501,13 +503,14 @@ export class Bot {
 
   /**
    * Mark an applicant's message as read like a person would: after a bell-curve
-   * delay centred on 30 seconds (5 to 120), never instantly, and not during the
-   * quiet hours (then a little after they end).
+   * delay (5 to 55 seconds by default, centred on 30), never instantly, and not
+   * during the quiet hours (then a little after they end).
    */
   private scheduleRead(msg: IncomingText): void {
     if (msg.ref === undefined) return;
     const { repo, wa, config, settings, logger } = this.deps;
-    const delayMs = Math.round(gaussianAround(READ_DELAY_SEC.centre, READ_DELAY_SEC.sd, READ_DELAY_SEC.min, READ_DELAY_SEC.max, this.random) * 1000);
+    const read = settings.timing().readDelaySec;
+    const delayMs = Math.round(gaussianBetween(read.min, read.max, this.random) * 1000);
     const now = repo.now();
     const quietEnd = quietHoursEnd(new Date(now.getTime() + delayMs), config.TZ, settings.timing().quietHours);
     const at = quietEnd ? quietEnd.getTime() + delayMs : now.getTime() + delayMs;
@@ -638,7 +641,8 @@ export class Bot {
     }
     times = [...times.filter((t) => now - t < GROUP_OP_LIMIT.windowMs), now];
     repo.setMeta(GROUP_OP_TIMES_KEY, JSON.stringify(times));
-    const gapMs = Math.round(gaussianBetween(GROUP_OP_GAP_SEC.min, GROUP_OP_GAP_SEC.max, this.random) * 1000);
+    const gap = this.deps.settings.timing().groupOpGapSec;
+    const gapMs = Math.round(gaussianBetween(gap.min, gap.max, this.random) * 1000);
     repo.setMeta(NEXT_GROUP_OP_KEY, new Date(now + gapMs).toISOString());
   }
 

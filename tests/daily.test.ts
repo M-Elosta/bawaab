@@ -46,7 +46,8 @@ async function withWaitingApplication(start: string) {
   const t = setup({ start });
   // These tests run the daily job around Fajr (about 05:00 in Qatar), inside the quiet
   // hours. They test the job's timing, not sending, so the quiet hours are off here.
-  t.settings.setTiming({ ...t.settings.timing(), quietHours: { start: "00:00", end: "00:00" } });
+  // The opener goes right away here (no delay), so the application starts with its first message sent.
+  t.settings.setTiming({ ...t.settings.timing(), quietHours: { start: "00:00", end: "00:00" }, openerDelayMin: { min: 0, max: 0 } });
   t.wa.pending.push({ jid: LID });
   await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
   await t.flush(); // intro sent "now"

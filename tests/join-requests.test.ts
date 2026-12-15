@@ -73,11 +73,12 @@ describe("join requests", () => {
     expect(t.repo.listApplications()[0]).toMatchObject({ state: "CANCELLED", decidedBy: "whatsapp" });
   });
 
-  it("does not send the intro if the application closed before it went out", async () => {
+  it("does not send the opener if the application closed before it went out", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "revoked" });
-    t.advance(60_000); // past the intro's random delay
+    t.advance(60_000); // past the opener's delay
     expect(await t.outbox.step()).toBe("skipped");
     expect(t.wa.sent).toHaveLength(0);
   });
