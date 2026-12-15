@@ -44,7 +44,7 @@ import { randomBytes } from "node:crypto";
 import { WIPED } from "../db/queries.ts";
 import { normalizeEditedAnswer, primaryValues, validateFormFields } from "../core/form.ts";
 import { advancedTimingChanged, validateTiming } from "../core/timing.ts";
-import { formatDeadline, parseStoredTexts, validateTexts } from "../core/texts.ts";
+import { formatDeadline, joinText, parseOpeners, parseStoredTexts, validateTexts } from "../core/texts.ts";
 import { cannotSwitchOn, filterGroups, groupLabels } from "../core/grouplist.ts";
 import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
@@ -809,7 +809,14 @@ export function createApp(deps: WebDeps): Hono<Env> {
       form: settings.groups.formFor(jid),
       texts: parseStoredTexts(null),
     };
-    return { row, label: row.label, conf, deadline: formatDeadline(settings.timing().replyDeadlineHours) };
+    const botPhone = wa.ownJids().map((j) => phoneFromPnJid(j)).find((p) => !!p);
+    return {
+      row,
+      label: row.label,
+      conf,
+      deadline: formatDeadline(settings.timing().replyDeadlineHours),
+      joinText: botPhone ? joinText(botPhone, conf.name) : undefined,
+    };
   };
 
   app.get("/settings/groups/:jid", async (c) => {
@@ -830,6 +837,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       intro: t("intro"),
       intro2: t("intro2"),
       intro3: t("intro3"),
+      openers: typeof b.openers === "string" ? parseOpeners(str(b.openers, 4000)) : undefined,
       reminder: t("reminder"),
       received: t("received"),
       alsoReceived: t("alsoReceived"),

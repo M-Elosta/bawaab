@@ -56,9 +56,9 @@ export function sentTodayCount(repo: Repo, tz: string): number {
 }
 
 // Messages that only make sense while the applicant still owes us a reply.
-const NEEDS_WAITING_REPLY = new Set(["intro", "reminder", "reask"]);
+const NEEDS_WAITING_REPLY = new Set(["intro", "reminder", "reask", "opener", "form"]);
 // Messages to an applicant: saved to their conversation once sent.
-const CONVERSATION_KINDS = new Set(["intro", "reminder", "reask", "received", "message", "approved", "rejected", "expired", "also_received"]);
+const CONVERSATION_KINDS = new Set(["intro", "reminder", "reask", "received", "message", "approved", "rejected", "expired", "also_received", "opener", "form"]);
 
 export interface OutboxDeps {
   repo: Repo;
@@ -246,7 +246,11 @@ export class OutboxWorker {
     }
     if (msg.applicationId !== null) {
       const now = repo.now().toISOString();
-      if (msg.kind === "intro" || msg.kind === "also_received") repo.updateApplication(msg.applicationId, { introSentAt: now });
+      if (msg.kind === "intro" || msg.kind === "form" || msg.kind === "also_received") repo.updateApplication(msg.applicationId, { introSentAt: now });
+      if (msg.kind === "opener") {
+        repo.updateApplication(msg.applicationId, { openerSentAt: now });
+        repo.markOpenerSentForPerson(msg.toJid); // their other waiting applications (one private chat)
+      }
       if (msg.kind === "reminder") {
         const app = repo.getApplication(msg.applicationId);
         repo.updateApplication(msg.applicationId, { reminderSentAt: now, reminderCount: (app?.reminderCount ?? 0) + 1 });

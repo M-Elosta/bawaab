@@ -119,7 +119,8 @@ describe("settings pages for timing and form fields", () => {
     expect(res.status).toBe(303);
     expect(t.settings.groups.formFor(GROUP)).toEqual([{ id: "name", label: "Full name", type: "text" }, { id: "major", label: "Major", type: "text" }]);
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
-    expect(t.queued()[0]?.body).toContain("Full name:\nMajor:\n");
+    await t.bot.handleText({ fromJid: LID, text: "hi" }); // the intro (with the form) goes once they write
+    expect(t.queued().find((m) => m.kind === "form")?.body).toContain("Full name:\nMajor:\n");
   });
 
   it("the AI agent can't change timing or the form", async () => {
@@ -187,21 +188,22 @@ describe("retention and reminders", () => {
     expect(t.repo.getApplication(id)).toMatchObject({ answers: {}, answerSources: {}, name: null });
   });
 
-  it("sends up to the configured number of reminders, one per interval, and none after they wrote", async () => {
+  it("sends no reminders, whatever the old reminder setting says", async () => {
     const t = setup();
     const d = t.settings.timing();
-    t.settings.setTiming({ ...d, reminderAfterHours: 20, reminderCount: 3, replyDeadlineHours: 100 });
+    t.settings.setTiming({ ...d, reminderAfterHours: 20, reminderCount: 3, replyDeadlineHours: 100, quietHours: { start: "00:00", end: "00:00" } });
     t.wa.pending.push({ jid: LID });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await t.flush();
     const app = () => t.repo.listApplications()[0]!;
     const run = () => runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
-    for (const [hours, expected] of [[19, 0], [21, 1], [30, 1], [41, 2], [61, 3], [90, 3]] as const) {
-      t.setNow(new Date(new Date(app().introSentAt!).getTime() + hours * HOUR).toISOString());
+    for (const hours of [21, 41, 61, 90]) {
+      t.setNow(new Date(new Date(app().openerSentAt!).getTime() + hours * HOUR).toISOString());
       await run();
       await t.flush();
-      expect(app().reminderCount, `${hours}h`).toBe(expected);
+      expect(app().reminderCount, `${hours}h`).toBe(0);
     }
+    expect(t.wa.sent.filter((m) => m.to === LID)).toHaveLength(1); // only the opener
   });
 });
 

@@ -6,7 +6,7 @@ import { formatPairingCode } from "../bot/whatsapp.ts";
 import { FIELD_TYPE_HELP, FIELD_TYPE_LABELS, FIELD_TYPES, MAX_FIELDS, type FormField } from "../core/form.ts";
 import { formatClock, formatLocal } from "../core/time.ts";
 import { DEADLINE_DAYS_LIMITS, deadlineDays, TIMING_LIMITS, type Timing } from "../core/timing.ts";
-import { MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
+import { MAX_OPENER, MAX_OPENERS, MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
 import { layout, message, type PageContext } from "./views.ts";
 import type { ProtectionStatus } from "../protection.ts";
 
@@ -463,7 +463,7 @@ export function timingPage(
 <form method="post" action="/settings/timing">
   <p class="sentence">Close requests after ${numberInput("replyDeadlineDays", days, DEADLINE_DAYS_LIMITS, "Days before a request with no reply is closed")} days with no reply</p>
   ${t.replyDeadlineHours !== days * 24 ? html`<p><small>Now ${t.replyDeadlineHours} hours. Saving sets it to whole days.</small></p>` : ""}
-  <p class="sentence">Send ${numberInput("reminderCount", t.reminderCount, TIMING_LIMITS.reminderCount, "Number of reminders")} reminder(s)</p>
+  <p><small>No reminders: someone who hasn't written gets one short opener, never a second message.</small></p>
   <p class="sentence">Send at most ${numberInput("maxPerDay", t.maxPerDay, TIMING_LIMITS.maxPerDay, "Most messages sent a day")} messages a day</p>
   <details>
     <summary>Show advanced settings ${d.advancedChanged ? html`<span class="tag">Advanced settings: changed</span>` : ""}</summary>
@@ -541,6 +541,8 @@ export function groupSettingsPage(
     conf: { jid: string; enabled: boolean; name: string; form: FormField[]; texts: GroupTexts };
     /** What {DEADLINE} becomes now, like "3 days". */
     deadline: string;
+    /** "To join: send a join request, then message +974… (https://wa.me/…)", or undefined if not linked. */
+    joinText?: string | undefined;
     notice?: string | undefined;
     error?: string | undefined;
   },
@@ -569,8 +571,18 @@ ${message(d.notice, d.error)}
   <input id="name" name="name" required maxlength="100" value="${conf.name}" dir="auto">
   ${area("intro", 12)}
   ${area("received", 2)}
+  <label for="openers">Openers: one per line, up to ${MAX_OPENERS}</label>
+  <textarea id="openers" name="openers" rows="5" maxlength="${MAX_OPENERS * (MAX_OPENER + 1)}" dir="auto" required>${conf.texts.openers.join("\n")}</textarea>
+  <p><small>When someone asks to join and hasn't written to the bot, it sends one of these, picked at random (never the same one twice in a row). No form: the intro with the form goes only after they reply. Keep them short. {GROUP_NAME} works here too.</small></p>
   <p><button type="submit">Save messages</button> <small>Saves the messages under "More messages" too.</small></p>
 </form>
+<h2>Text for the group link and description</h2>
+${
+  d.joinText
+    ? html`<label for="join-text">Post this with the group link and in the group description, so people write to the bot first (select it, then copy)</label>
+<textarea id="join-text" readonly rows="3" dir="auto">${d.joinText}</textarea>`
+    : html`<p>Link WhatsApp first: this needs the bot's number.</p>`
+}
 ${formSection(conf.form, `/settings/groups/${jid}/form`)}
 <details>
   <summary>More messages: intro versions, reminder, also received, approved, rejected, expired</summary>

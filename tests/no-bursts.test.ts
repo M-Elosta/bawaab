@@ -26,8 +26,11 @@ function restart(t: ReturnType<typeof setup>) {
 describe("the 15 Dec scenario", () => {
   it("4 queued intros and 2 waiting replies, then a new link: nothing before Start; then 15 minutes of nothing; replies spread; intros cancelled", async () => {
     const t = setup({ start: qatar("2026-12-15", "03:00").toISOString() });
-    // 4 join requests: intros queued (the old flow), and 2 replies waiting since hours ago.
-    for (let i = 1; i <= 4; i++) await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: `${i}@lid`, action: "created" });
+    // 4 join requests with intros queued (the old flow, from before this version), and 2 replies waiting since hours ago.
+    for (let i = 1; i <= 4; i++) {
+      const app = t.repo.createApplication({ groupJid: GROUP, requesterJid: `${i}@lid`, state: "WAITING_REPLY", actor: "bot" });
+      t.repo.enqueue({ kind: "intro", toJid: app.requesterJid, body: "the long intro with the form", applicationId: app.id });
+    }
     t.repo.enqueue({ kind: "message", toJid: "5@lid", body: "reply one", applicationId: null });
     t.repo.enqueue({ kind: "message", toJid: "6@lid", body: "reply two", applicationId: null });
     // 03:00 logout (WhatsApp says 401), later the program restarts and a phone is linked again.
@@ -36,7 +39,8 @@ describe("the 15 Dec scenario", () => {
     restart(t);
     t.protection.onNewLink();
     t.protection.onConnected();
-    expect(t.queued().map((m) => m.kind)).toEqual(["message", "message"]); // the intros are cancelled
+    // The intros are cancelled; their applications move into the new flow: a short opener each, later.
+    expect(t.queued().map((m) => m.kind)).toEqual(["message", "message", "opener", "opener", "opener", "opener"]);
     const intros = t.repo.db.prepare("SELECT kind, cancelled_at, sent_at FROM outbox WHERE kind = 'intro'").all() as { cancelled_at: string | null; sent_at: string | null }[];
     expect(intros).toHaveLength(4);
     for (const i of intros) expect(i).toMatchObject({ cancelled_at: qatar("2026-12-15", "10:00").toISOString(), sent_at: null });
@@ -49,7 +53,7 @@ describe("the 15 Dec scenario", () => {
     expect(t.wa.sent).toEqual([]);
     const status = await (await t.web().request("/status")).text();
     expect(status).toContain("Sending paused until you press Start sending.");
-    expect(status).toContain("Waiting messages (2): about when each would go out");
+    expect(status).toContain("Waiting messages (6): about when each would go out");
     expect(status).toContain('<form method="post" action="/status/start"><button type="submit">Start sending</button>');
     expect(await (await t.web("agent").request("/status")).text()).not.toContain('action="/status/start"');
     expect((await t.web("agent").request("/status/start", { method: "POST", headers: SAME })).status).toBe(403);
@@ -62,13 +66,18 @@ describe("the 15 Dec scenario", () => {
       expect(await t.outbox.step()).toBe("held");
     }
     await t.flush();
-    const times = sentTimes(t);
-    expect(t.wa.sent.map((m) => m.text)).toEqual(["reply one", "reply two"]);
-    expect(times[0]! - start).toBeGreaterThanOrEqual(15 * MIN + 3 * MIN);
-    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(3 * MIN);
-    expect(times[1]! - times[0]!).toBeLessThanOrEqual(20 * MIN);
-    // The intros were never sent; their history says they were cancelled.
-    expect(t.wa.sent.some((m) => m.to.endsWith("@lid") && Number(m.to[0]) <= 4)).toBe(false);
+    const sent = t.repo.db.prepare("SELECT COALESCE(purpose, kind) AS kind, sent_at FROM outbox WHERE sent_at IS NOT NULL ORDER BY sent_at").all() as { kind: string; sent_at: string }[];
+    const at = (r: { sent_at: string }) => new Date(r.sent_at).getTime();
+    const replies = sent.filter((r) => r.kind === "message");
+    expect(t.wa.sent.slice(0, 2).map((m) => m.text)).toEqual(["reply one", "reply two"]);
+    expect(at(replies[0]!) - start).toBeGreaterThanOrEqual(15 * MIN + 3 * MIN);
+    expect(at(replies[1]!) - at(replies[0]!)).toBeGreaterThanOrEqual(3 * MIN);
+    expect(at(replies[1]!) - at(replies[0]!)).toBeLessThanOrEqual(20 * MIN);
+    // The openers follow, never together: at least an hour apart.
+    const openers = sent.filter((r) => r.kind === "opener");
+    for (let i = 1; i < openers.length; i++) expect(at(openers[i]!) - at(openers[i - 1]!)).toBeGreaterThanOrEqual(HOUR);
+    // The long intros were never sent; their history says they were cancelled.
+    expect(t.wa.sent.some((m) => m.text === "the long intro with the form")).toBe(false);
     const page = await (await t.web().request("/applications/1")).text();
     expect(page).toContain("Intro cancelled: the bot restarted");
   });

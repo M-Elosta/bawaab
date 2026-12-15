@@ -361,7 +361,7 @@ describe("tabs, search and bulk approve", () => {
       await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: jid, action: "created" });
     }
     await t.flush();
-    for (const jid of ["1@lid", "2@lid", "3@lid"]) await t.bot.handleText({ fromJid: jid, text: "Name: X Y" });
+    for (const jid of ["1@lid", "2@lid", "3@lid"]) await t.bot.handleText({ fromJid: jid, text: "Name: X Y\nAndrew ID: xy1\nGraduation year: 2027" });
     t.advance(10 * 60_000);
     await t.bot.processQuiet();
     const web = t.web("agent");

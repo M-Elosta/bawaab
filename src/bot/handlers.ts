@@ -10,7 +10,7 @@ import { localYear } from "../core/time.ts";
 import { TransitionError, type AnswerSource, type Application, type ApplicationUpdate, type NewGroupOp, type Repo } from "../db/queries.ts";
 import { classifyGroupOpError, GROUP_OP_GAP_SEC, GROUP_OP_LIMIT, groupOpWaitUntil, type GroupOpErrorCode } from "../antiban/group-ops.ts";
 import type { Logger } from "../logger.ts";
-import { DEFAULT_TEXTS, renderText, formatDeadline, pickIntro, type GroupTexts } from "../core/texts.ts";
+import { DEFAULT_TEXTS, renderText, formatDeadline, pickIntro, pickOpener, type GroupTexts } from "../core/texts.ts";
 import {
   normalizeJid,
   phoneFromPnJid,
@@ -45,6 +45,12 @@ export type DecisionResult =
   /** `queued`: waiting in the WhatsApp queue until about this time (ISO); the application is unchanged until then. */
   | { ok: true; app: Application; queued?: string }
   | { ok: false; cancelled: boolean; error: string };
+
+/** The one reply to someone who writes without a join request. */
+export const NUDGE_TEXT = "Thanks for your message. Please send your join request to the group, then I'll reply here with a few questions.";
+
+/** A join request from someone who wrote to the bot this recently counts as warm. */
+const WARM_CONTACT_MS = 7 * 24 * 60 * 60_000;
 
 /** Read receipts: a bell curve centred on 30 seconds, between 5 and 120. */
 export const READ_DELAY_SEC = { centre: 30, sd: 15, min: 5, max: 120 } as const;
@@ -125,6 +131,11 @@ export class Bot {
     return this.groupText(app.groupJid, (t) => t[kind].text);
   }
 
+  /** When the opener goes: after a random delay from the join request. */
+  private openerSendTime(): string {
+    return this.introSendTime();
+  }
+
   private introSendTime(): string {
     const delaySec = pick(this.deps.settings.timing().introDelaySec, this.random);
     return new Date(this.deps.repo.now().getTime() + delaySec * 1000).toISOString();
@@ -185,30 +196,40 @@ export class Bot {
       });
       const sibling = personApps[0];
       if (!sibling) {
-        repo.enqueue({
-          kind: "intro",
-          toJid: app.requesterJid,
-          // One of the group's intro versions, picked at random for each applicant.
-          body: this.groupText(app.groupJid, (t) => pickIntro(t, this.random)),
-          applicationId: app.id,
-          notBefore: this.introSendTime(),
-        });
-        repo.addEvent(app.id, "bot", "intro_queued", "Intro message queued");
+        // The applicant first, the bot as backup: if they wrote to the bot in the last
+        // 7 days, this is a reply (the intro with the form); otherwise a short opener
+        // later, unless they write first.
+        const contact = repo.findContact([event.requesterJid, event.phoneJid], phone);
+        const wroteRecently = !!contact && repo.now().getTime() - new Date(contact.lastAt).getTime() <= WARM_CONTACT_MS;
+        if (wroteRecently) {
+          repo.updateApplication(app.id, { repliedAt: contact.lastAt });
+          this.queueForm(app, "They wrote to the bot before asking to join");
+        } else {
+          this.queueOpener(app);
+        }
       } else {
-        // Same person, another group: it's one private chat, so no second form.
-        // A warm message: the outbox gives it the short warm delay.
-        repo.enqueue({
-          kind: "also_received",
-          toJid: app.requesterJid,
-          body: this.groupText(app.groupJid, (t) => t.alsoReceived),
-          applicationId: app.id,
-        });
+        // Same person, another group: it's one private chat. Their messages count for both.
         repo.copyIncomingMessages(sibling.id, app.id);
-        repo.addEvent(app.id, "bot", "also_received_queued", `Also has Applicant #${sibling.id} open; their reply counts for both`);
-        if (sibling.state !== "WAITING_REPLY") {
-          this.settleFromConversation(app, `Already replied for Applicant #${sibling.id}`, sibling.repliedAt);
-        } else if (sibling.quietUntil) {
-          repo.updateApplication(app.id, { quietUntil: sibling.quietUntil, repliedAt: sibling.repliedAt });
+        if (sibling.repliedAt) {
+          // They have written: a warm note (the outbox gives it the short warm delay).
+          repo.enqueue({
+            kind: "also_received",
+            toJid: app.requesterJid,
+            body: this.groupText(app.groupJid, (t) => t.alsoReceived),
+            applicationId: app.id,
+          });
+          repo.addEvent(app.id, "bot", "also_received_queued", `Also has Applicant #${sibling.id} open; their reply counts for both`);
+          if (sibling.state !== "WAITING_REPLY") {
+            this.settleFromConversation(app, `Already replied for Applicant #${sibling.id}`, sibling.repliedAt);
+          } else if (sibling.quietUntil) {
+            repo.updateApplication(app.id, { quietUntil: sibling.quietUntil, repliedAt: sibling.repliedAt });
+          } else {
+            repo.updateApplication(app.id, { repliedAt: sibling.repliedAt });
+          }
+        } else {
+          // They haven't written: no second message. The other application's opener covers both.
+          repo.updateApplication(app.id, { openerSentAt: sibling.openerSentAt });
+          repo.addEvent(app.id, "bot", "waits_with_sibling", `Applicant #${sibling.id}`);
         }
       }
       logger.info({ applicationId: app.id, requester: app.requesterJid, hasPhone: !!phone, alsoHas: sibling?.id ?? null }, "new application");
@@ -257,6 +278,75 @@ export class Bot {
       : "unchanged";
   }
 
+  /**
+   * The short opener, for someone who asked to join but hasn't written: one of the
+   * group's openers at random, never the same as the last one, and no form.
+   */
+  private queueOpener(app: Application): void {
+    const { repo, settings } = this.deps;
+    const texts = settings.groups.get(app.groupJid)?.texts ?? DEFAULT_TEXTS;
+    const lastKey = `last_opener:${app.groupJid}`;
+    const opener = pickOpener(texts.openers, repo.getMeta(lastKey), this.random) ?? DEFAULT_TEXTS.openers[0]!;
+    repo.setMeta(lastKey, opener);
+    repo.enqueue({
+      kind: "opener",
+      toJid: app.requesterJid,
+      body: this.groupText(app.groupJid, () => opener),
+      applicationId: app.id,
+      notBefore: this.openerSendTime(),
+    });
+    repo.addEvent(app.id, "bot", "opener_queued", null);
+  }
+
+  /** The intro with the form (one of the group's intro versions), as a reply: they wrote. */
+  private queueForm(app: Application, why: string): void {
+    const { repo } = this.deps;
+    repo.enqueue({
+      kind: "form",
+      toJid: app.requesterJid,
+      body: this.groupText(app.groupJid, (t) => pickIntro(t, this.random)),
+      applicationId: app.id,
+    });
+    repo.addEvent(app.id, "bot", "form_queued", why);
+  }
+
+  /** Have they answered every form field somewhere in their messages? */
+  private hasAllAnswers(app: Application): boolean {
+    const { repo, settings, config } = this.deps;
+    const form = settings.groups.formFor(app.groupJid);
+    const texts = repo.listMessages(app.id).filter((m) => m.direction === "in").map((m) => m.text);
+    const read = readConversation(texts, form, localYear(repo.now(), config.TZ));
+    return form.every((f) => read[f.id] !== undefined);
+  }
+
+  /**
+   * Ready to move to review once quiet: they answered every field, or they wrote
+   * after the intro with the form was sent (an answer to it, even a partial one).
+   */
+  private readyForReview(app: Application): boolean {
+    if (this.hasAllAnswers(app)) return true;
+    if (!app.introSentAt) return false;
+    const sent = new Date(app.introSentAt).getTime();
+    return this.deps.repo.listMessages(app.id).some((m) => m.direction === "in" && new Date(m.at).getTime() >= sent);
+  }
+
+  /** They wrote, got the form, and never answered it by the deadline: a person decides. */
+  async formUnanswered(app: Application): Promise<void> {
+    await this.settleFromConversation(app, "Didn't answer the intro with the form by the deadline", app.repliedAt);
+  }
+
+  /** Someone wrote without a join request: one reply, ever, asking them to send it first. */
+  private async nudgeIfNew(msg: IncomingText, phone: string | undefined): Promise<void> {
+    const { repo, config, logger } = this.deps;
+    if (phone && config.ADMIN_PHONE && phone === config.ADMIN_PHONE) return; // the admin
+    if (repo.hasApprovedApplication([msg.fromJid, msg.altJid], phone)) return; // already a member
+    const contact = repo.recordContact({ jid: normalizeJid(msg.fromJid), altJid: msg.altJid ? normalizeJid(msg.altJid) : null, phone: phone ?? null });
+    if (contact.nudgedAt) return;
+    repo.enqueue({ kind: "nudge", toJid: msg.fromJid, body: NUDGE_TEXT, applicationId: null });
+    repo.markNudged(contact.id);
+    logger.info({ contact: contact.id }, "message without a join request: asked them to send one");
+  }
+
   // ── Private messages ─────────────────────────────────────────────────────
 
   /**
@@ -274,7 +364,7 @@ export class Bot {
     const phone = phoneFromPnJid(msg.altJid) ?? phoneFromPnJid(msg.fromJid);
     // One private chat, so a message counts for all of this person's open applications.
     const apps = repo.findOpenApplications([msg.fromJid, msg.altJid], phone);
-    if (apps.length === 0) return;
+    if (apps.length === 0) return this.nudgeIfNew(msg, phone);
     this.scheduleRead(msg);
     const stored = storableMessage(msg.text);
     const quietUntil = new Date(repo.now().getTime() + pick(settings.timing().quietMin, this.random) * 60_000).toISOString();
@@ -285,7 +375,17 @@ export class Bot {
       repo.addEvent(app.id, "bot", "reply_received", null);
 
       if (app.state === "WAITING_REPLY") {
-        repo.updateApplication(app.id, { quietUntil, ...(app.repliedAt ? {} : { repliedAt: repo.now().toISOString() }) });
+        const replied = app.repliedAt ? {} : { repliedAt: repo.now().toISOString() };
+        const formStarted = !!app.introSentAt || repo.hasUnsent(app.id, "form") || repo.hasUnsent(app.id, "intro");
+        // They wrote first (or answered the opener): the opener is no longer needed.
+        if (!formStarted && repo.cancelUnsentFor(app.id, ["opener"]) > 0) repo.addEvent(app.id, "bot", "opener_cancelled", null);
+        if (!formStarted && !this.hasAllAnswers(app)) {
+          // Only now the intro with the form, as a reply.
+          this.queueForm(app, app.openerSentAt ? "They answered the opener" : "They wrote first");
+          repo.updateApplication(app.id, replied);
+        } else {
+          repo.updateApplication(app.id, { quietUntil, ...replied });
+        }
         continue;
       }
 
@@ -317,6 +417,11 @@ export class Bot {
     const receivedSent = new Map<string, number>(); // requester -> application that got "received"
     for (const app of repo.listQuietDone()) {
       if (this.inFlight.has(app.id)) continue;
+      // Not yet: they haven't answered the form (it may not even be sent yet). Their next message restarts the wait.
+      if (!this.readyForReview(app)) {
+        repo.updateApplication(app.id, { quietUntil: null });
+        continue;
+      }
       const settled = await this.settleFromConversation(app, "Reply received", app.repliedAt);
       if (!settled) continue;
       // One "received" per person, even if several of their applications settle together.
@@ -488,6 +593,13 @@ export class Bot {
     const cancelled = repo.cancelUnsent(["intro", "reminder", "reask"]);
     for (const c of cancelled) {
       if (c.applicationId !== null) repo.addEvent(c.applicationId, "bot", "message_cancelled", c.kind);
+    }
+    // Their applications move into the new flow: a short opener later, or the form if they already wrote.
+    for (const id of new Set(cancelled.filter((c) => c.kind === "intro").map((c) => c.applicationId))) {
+      const app = id === null ? undefined : repo.getApplication(id);
+      if (!app || app.state !== "WAITING_REPLY" || app.introSentAt || repo.hasUnsent(app.id, "form") || repo.hasUnsent(app.id, "opener")) continue;
+      if (app.repliedAt) this.queueForm(app, "They wrote first");
+      else if (!app.openerSentAt) this.queueOpener(app);
     }
     if (cancelled.length) logger.info({ count: cancelled.length }, "cancelled queued intros and reminders at start");
     return cancelled.length;

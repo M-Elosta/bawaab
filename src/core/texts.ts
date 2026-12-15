@@ -12,6 +12,8 @@ export interface GroupTexts {
   /** Optional other versions of the intro ("" = not used). One version is picked at random per applicant. */
   intro2: string;
   intro3: string;
+  /** Short first messages to someone who asked to join but hasn't written (up to 8). One at random, never the same twice in a row. */
+  openers: string[];
   reminder: string;
   received: string;
   /** Sent when someone with an open application in another group asks to join this one. */
@@ -34,6 +36,11 @@ We only use these details to confirm you're a CMU student, and delete them withi
 If we don't hear back within {DEADLINE}, your request will be closed.`,
   intro2: "",
   intro3: "",
+  openers: [
+    "Assalamu alaikum, saw your request to join {GROUP_NAME}",
+    "Salam, got your request for {GROUP_NAME}, do you have a minute for a couple of quick questions?",
+    "Assalamu alaikum 👋 this is the {GROUP_NAME} admin, about your join request",
+  ],
   reminder: `Assalamu alaikum, a quick reminder: please reply with your details so we can review your request to join {GROUP_NAME}:
 
 {FORM}
@@ -50,15 +57,34 @@ export const TEXT_LABELS: Record<keyof GroupTexts, string> = {
   intro: "Intro (sent when they ask to join)",
   intro2: "Intro, version 2 (optional)",
   intro3: "Intro, version 3 (optional)",
-  reminder: "Reminder",
+  openers: "Openers",
+  reminder: "Reminder (not sent any more: nobody who hasn't written gets a second message)",
   received: "Received (after they replied)",
   alsoReceived: "Also received (they already have a request open in another group)",
   approved: "Approved",
   rejected: "Rejected",
-  expired: "Expired (no reply before the deadline)",
+  expired: "Expired (not sent any more: people who never reply are rejected without a message)",
 };
 
 export const MAX_TEXT = 2000;
+export const MAX_OPENERS = 8;
+export const MAX_OPENER = 300;
+
+/** "one per line" text from the settings page -> the openers (empty lines dropped). */
+export function parseOpeners(text: string): string[] {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+}
+
+/** One opener at random, never the same as `last` (when there is a choice). */
+export function pickOpener(openers: readonly string[], last: string | undefined, random: () => number = Math.random): string | undefined {
+  const choices = openers.length > 1 ? openers.filter((o) => o !== last) : [...openers];
+  if (choices.length === 0) return undefined;
+  return choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))];
+}
 
 /**
  * The defaults before {DEADLINE} existed. Groups whose stored texts still equal
@@ -105,6 +131,8 @@ export function validateTexts(input: {
   intro: string;
   intro2?: string | undefined;
   intro3?: string | undefined;
+  /** Missing (older forms and exports): the default openers. */
+  openers?: string[] | undefined;
   reminder: string;
   received: string;
   alsoReceived: string;
@@ -117,6 +145,7 @@ export function validateTexts(input: {
     intro: clean(input.intro),
     intro2: clean(input.intro2 ?? ""),
     intro3: clean(input.intro3 ?? ""),
+    openers: input.openers === undefined ? [...DEFAULT_TEXTS.openers] : input.openers.map((o) => o.trim()).filter((o) => o !== ""),
     reminder: clean(input.reminder),
     received: clean(input.received),
     alsoReceived: clean(input.alsoReceived),
@@ -125,6 +154,7 @@ export function validateTexts(input: {
     expired: { on: input.expired.on, text: clean(input.expired.text) },
   };
   for (const key of Object.keys(TEXT_LABELS) as (keyof GroupTexts)[]) {
+    if (key === "openers") continue;
     const v = texts[key];
     const text = typeof v === "string" ? v : v.text;
     if (!text && (key === "intro2" || key === "intro3")) continue;
@@ -132,6 +162,9 @@ export function validateTexts(input: {
     if (Array.from(text).length > MAX_TEXT) return { ok: false, error: `"${TEXT_LABELS[key]}" can be at most ${MAX_TEXT} characters.` };
   }
   if (!texts.intro.includes("{FORM}")) return { ok: false, error: "The intro must contain {FORM}, where the form lines go." };
+  if (texts.openers.length === 0) return { ok: false, error: "Write at least one opener." };
+  if (texts.openers.length > MAX_OPENERS) return { ok: false, error: `At most ${MAX_OPENERS} openers.` };
+  if (texts.openers.some((o) => Array.from(o).length > MAX_OPENER)) return { ok: false, error: `Each opener can be at most ${MAX_OPENER} characters: keep it short.` };
   for (const key of ["intro2", "intro3"] as const) {
     if (texts[key] && !texts[key].includes("{FORM}")) return { ok: false, error: `"${TEXT_LABELS[key]}" must contain {FORM}, where the form lines go.` };
   }
@@ -159,6 +192,7 @@ export function parseStoredTexts(json: string | null | undefined): GroupTexts {
       intro: str(v.intro, DEFAULT_TEXTS.intro),
       intro2: typeof v.intro2 === "string" ? v.intro2 : "",
       intro3: typeof v.intro3 === "string" ? v.intro3 : "",
+      openers: Array.isArray(v.openers) && v.openers.every((o) => typeof o === "string") && v.openers.length > 0 ? [...v.openers] : [...DEFAULT_TEXTS.openers],
       reminder: str(v.reminder, DEFAULT_TEXTS.reminder),
       received: str(v.received, DEFAULT_TEXTS.received),
       alsoReceived: str(v.alsoReceived, DEFAULT_TEXTS.alsoReceived),
@@ -169,4 +203,13 @@ export function parseStoredTexts(json: string | null | undefined): GroupTexts {
   } catch {
     return structuredClone(DEFAULT_TEXTS);
   }
+}
+
+/**
+ * The line to post with the group link and in the group description, so people
+ * write to the bot first: a wa.me link that opens a chat with a message ready.
+ */
+export function joinText(botPhone: string, groupName: string): string {
+  const prefilled = `Assalamu alaikum, I requested to join ${groupName}`;
+  return `To join: send a join request, then message +${botPhone} (https://wa.me/${botPhone}?text=${encodeURIComponent(prefilled)})`;
 }

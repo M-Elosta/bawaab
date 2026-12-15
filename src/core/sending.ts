@@ -9,10 +9,10 @@ import { localDate, nextDate, startOfLocalDay } from "./time.ts";
 import { parseClock } from "./timing.ts";
 
 /** Kinds that are always cold: the bot reaches out first. */
-const COLD_KINDS = new Set(["intro", "reminder", "reask", "expired"]);
+const COLD_KINDS = new Set(["intro", "reminder", "reask", "expired", "opener"]);
 
 /**
- * Is this message cold? Intros, reminders and "expired" always are. An approval or
+ * Is this message cold? Openers, (old) intros, reminders and "expired" always are. An approval or
  * rejection message is cold only if the person never wrote to the bot. Everything
  * else (received, also received, dashboard messages, alerts to the admin) is warm.
  */

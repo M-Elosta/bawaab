@@ -268,7 +268,7 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
     for (let i = 1; i <= n; i++) {
       t.wa.pending.push({ jid: `${i}@lid` });
       await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: `${i}@lid`, action: "created" });
-      await t.bot.handleText({ fromJid: `${i}@lid`, text: "Name: Sample Applicant" });
+      await t.bot.handleText({ fromJid: `${i}@lid`, text: "Name: Sample Applicant\nAndrew ID: nosuchid9\nGraduation year: 2028" });
     }
     t.advance(10 * MIN);
     await t.bot.processQuiet();
@@ -374,7 +374,8 @@ describe("intro versions", () => {
     const t = setup();
     t.settings.groups.save(GROUP, { texts: { ...DEFAULT_TEXTS, intro: "One {FORM}", intro2: "Two {FORM}", intro3: "Three {FORM}" } });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
-    expect(t.queued()[0]?.body.startsWith("Two")).toBe(true); // random 0.5 of three versions
+    await t.bot.handleText({ fromJid: "1@lid", text: "hi" }); // the intro (with the form) goes once they write
+    expect(t.queued().find((m) => m.kind === "form")?.body.startsWith("Two")).toBe(true); // random 0.5 of three versions
   });
 
   it("versions are optional, at most 3, and each must contain {FORM}", async () => {

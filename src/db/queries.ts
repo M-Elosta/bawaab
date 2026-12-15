@@ -57,6 +57,19 @@ export interface Application {
   reminderCount: number;
   /** When it entered its current state ("waiting since" on the list). */
   stateSince: string;
+  /** When the short opener went out (first contact with someone who hadn't written). */
+  openerSentAt: string | null;
+}
+
+/** Someone who wrote to the bot without a join request: who and when, never what. */
+export interface Contact {
+  id: number;
+  jid: string;
+  altJid: string | null;
+  phone: string | null;
+  firstAt: string;
+  lastAt: string;
+  nudgedAt: string | null;
 }
 
 export interface AppEvent {
@@ -79,7 +92,22 @@ export type OutboxKind =
   | "rejected"
   | "expired"
   | "also_received"
-  | "alert";
+  | "alert"
+  /** The short first message to someone who asked to join but hasn't written. */
+  | "opener"
+  /** The intro with the form, sent as a reply once they wrote. */
+  | "form"
+  /** The one reply to someone who wrote without a join request. */
+  | "nudge";
+
+/**
+ * The outbox table only allows its original kinds (SQLite can't change that rule
+ * without rebuilding the table). Newer kinds are stored as the nearest original
+ * kind, with the real kind in the purpose column.
+ */
+const STORED_KIND: Partial<Record<OutboxKind, OutboxKind>> = { opener: "reask", form: "intro", nudge: "message" };
+/** The real kind of an outbox row, in SQL. */
+const KIND_SQL = "COALESCE(purpose, kind)";
 
 export interface OutboxMessage {
   id: number;
@@ -140,7 +168,7 @@ function toGroupOp(r: Row): GroupOp {
 
 /** Fields that can be changed without a state change. */
 export type ApplicationUpdate = Partial<
-  Pick<Application, "phone" | "introSentAt" | "reminderSentAt" | "repliedAt" | "name" | "andrewId" | "gradYear" | "rawReply" | "reaskCount" | "note" | "humanReason" | "quietUntil" | "reminderCount" | "answers" | "answerSources">
+  Pick<Application, "phone" | "introSentAt" | "openerSentAt" | "reminderSentAt" | "repliedAt" | "name" | "andrewId" | "gradYear" | "rawReply" | "reaskCount" | "note" | "humanReason" | "quietUntil" | "reminderCount" | "answers" | "answerSources">
 >;
 
 export class TransitionError extends Error {
@@ -150,6 +178,7 @@ export class TransitionError extends Error {
 const COLUMNS: Record<keyof ApplicationUpdate, string> = {
   phone: "phone",
   introSentAt: "intro_sent_at",
+  openerSentAt: "opener_sent_at",
   reminderSentAt: "reminder_sent_at",
   repliedAt: "replied_at",
   name: "name",
@@ -208,6 +237,7 @@ function toApplication(r: Row): Application {
     quietUntil: (r.quiet_until as string | null) ?? null,
     reminderCount: (r.reminder_count as number | null) ?? 0,
     stateSince: (r.state_since as string | null) ?? (r.requested_at as string),
+    openerSentAt: (r.opener_sent_at as string | null) ?? null,
   };
 }
 
@@ -225,7 +255,7 @@ function toEvent(r: Row): AppEvent {
 function toOutbox(r: Row): OutboxMessage {
   return {
     id: r.id as number,
-    kind: r.kind as OutboxKind,
+    kind: ((r.purpose as string | null) ?? r.kind) as OutboxKind,
     toJid: r.to_jid as string,
     body: r.body as string,
     applicationId: (r.application_id as number | null) ?? null,
@@ -540,9 +570,12 @@ export class Repo {
       msg.applicationId !== null &&
       !!this.db.prepare("SELECT 1 FROM messages WHERE application_id = ? AND direction = 'in' LIMIT 1").get(msg.applicationId);
     const cold = isColdMessage(msg.kind, hasWritten) ? 1 : 0;
+    // New kinds are stored as the nearest kind the table allows, plus their purpose.
+    const stored = STORED_KIND[msg.kind] ?? msg.kind;
+    const purpose = STORED_KIND[msg.kind] ? msg.kind : null;
     const result = this.db
-      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before, cold) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(msg.kind, msg.toJid, msg.body, msg.applicationId, this.nowIso(), msg.notBefore ?? null, cold);
+      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before, cold, purpose) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(stored, msg.toJid, msg.body, msg.applicationId, this.nowIso(), msg.notBefore ?? null, cold, purpose);
     return Number(result.lastInsertRowid);
   }
 
@@ -585,11 +618,75 @@ export class Repo {
     return rows.length;
   }
 
+  /** Cancel this application's waiting messages of these kinds. Returns how many. */
+  cancelUnsentFor(applicationId: number, kinds: readonly OutboxKind[]): number {
+    return this.db
+      .prepare(`UPDATE outbox SET cancelled_at = ? WHERE application_id = ? AND sent_at IS NULL AND cancelled_at IS NULL AND ${KIND_SQL} IN (${kinds.map(() => "?").join(",")})`)
+      .run(this.nowIso(), applicationId, ...kinds).changes;
+  }
+
+  /** The opener went out: other waiting applications of the same person count it too (one private chat). */
+  markOpenerSentForPerson(requesterJid: string): void {
+    this.db
+      .prepare("UPDATE applications SET opener_sent_at = ? WHERE requester_jid = ? AND state = 'WAITING_REPLY' AND opener_sent_at IS NULL")
+      .run(this.nowIso(), requesterJid);
+  }
+
+  // ── People who wrote without a join request ──
+
+  /** Remember (or update) someone who wrote without a join request. */
+  recordContact(c: { jid: string; altJid?: string | null | undefined; phone?: string | null | undefined }): Contact {
+    const now = this.nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO contacts (jid, alt_jid, phone, first_at, last_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (jid) DO UPDATE SET last_at = excluded.last_at, alt_jid = COALESCE(excluded.alt_jid, alt_jid), phone = COALESCE(excluded.phone, phone)`,
+      )
+      .run(c.jid, c.altJid ?? null, c.phone ?? null, now, now);
+    return this.findContact([c.jid], undefined)!;
+  }
+
+  /** The contact matching any of these JIDs or this phone number. */
+  findContact(jids: readonly (string | null | undefined)[], phone: string | null | undefined): Contact | undefined {
+    const list = jids.filter((j): j is string => !!j);
+    const where = [
+      ...(list.length ? [`jid IN (${list.map(() => "?").join(",")})`, `alt_jid IN (${list.map(() => "?").join(",")})`] : []),
+      ...(phone ? ["phone = ?"] : []),
+    ];
+    if (where.length === 0) return undefined;
+    const row = this.db
+      .prepare(`SELECT * FROM contacts WHERE ${where.join(" OR ")} ORDER BY last_at DESC LIMIT 1`)
+      .get(...list, ...list, ...(phone ? [phone] : [])) as Row | undefined;
+    return row
+      ? {
+          id: row.id as number,
+          jid: row.jid as string,
+          altJid: (row.alt_jid as string | null) ?? null,
+          phone: (row.phone as string | null) ?? null,
+          firstAt: row.first_at as string,
+          lastAt: row.last_at as string,
+          nudgedAt: (row.nudged_at as string | null) ?? null,
+        }
+      : undefined;
+  }
+
+  markNudged(contactId: number): void {
+    this.db.prepare("UPDATE contacts SET nudged_at = ? WHERE id = ?").run(this.nowIso(), contactId);
+  }
+
+  /** Has this person ever had an approved application (a member already)? */
+  hasApprovedApplication(jids: readonly (string | null | undefined)[], phone: string | null | undefined): boolean {
+    const list = jids.filter((j): j is string => !!j);
+    const where = [...(list.length ? [`requester_jid IN (${list.map(() => "?").join(",")})`] : []), ...(phone ? ["phone = ?"] : [])];
+    if (where.length === 0) return false;
+    return !!this.db.prepare(`SELECT 1 FROM applications WHERE state = 'APPROVED' AND (${where.join(" OR ")}) LIMIT 1`).get(...list, ...(phone ? [phone] : []));
+  }
+
   /** Cancel waiting messages of these kinds (kept, marked cancelled). Returns what was cancelled. */
   cancelUnsent(kinds: readonly OutboxKind[]): { id: number; kind: OutboxKind; applicationId: number | null }[] {
     if (kinds.length === 0) return [];
     const rows = this.db
-      .prepare(`SELECT id, kind, application_id FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND kind IN (${kinds.map(() => "?").join(",")})`)
+      .prepare(`SELECT id, ${KIND_SQL} AS kind, application_id FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND ${KIND_SQL} IN (${kinds.map(() => "?").join(",")})`)
       .all(...kinds) as { id: number; kind: OutboxKind; application_id: number | null }[];
     const update = this.db.prepare("UPDATE outbox SET cancelled_at = ? WHERE id = ?");
     for (const r of rows) update.run(this.nowIso(), r.id);
@@ -688,7 +785,7 @@ export class Repo {
   /** This application's messages still waiting to be sent (not given up on). */
   pendingForApplication(applicationId: number, maxAttempts: number): { kind: OutboxKind; sendAfter: string }[] {
     const rows = this.db
-      .prepare("SELECT kind, not_before, created_at FROM outbox WHERE application_id = ? AND sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? ORDER BY id")
+      .prepare(`SELECT ${KIND_SQL} AS kind, not_before, created_at FROM outbox WHERE application_id = ? AND sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? ORDER BY id`)
       .all(applicationId, maxAttempts) as { kind: OutboxKind; not_before: string | null; created_at: string }[];
     return rows.map((r) => ({ kind: r.kind, sendAfter: r.not_before ?? r.created_at }));
   }
@@ -702,7 +799,7 @@ export class Repo {
   }
 
   hasUnsent(applicationId: number, kind: OutboxKind): boolean {
-    return !!this.db.prepare("SELECT 1 FROM outbox WHERE application_id = ? AND kind = ? AND sent_at IS NULL AND cancelled_at IS NULL").get(applicationId, kind);
+    return !!this.db.prepare(`SELECT 1 FROM outbox WHERE application_id = ? AND ${KIND_SQL} = ? AND sent_at IS NULL AND cancelled_at IS NULL`).get(applicationId, kind);
   }
 
   // ── Conversation ─────────────────────────────────────────────────────────

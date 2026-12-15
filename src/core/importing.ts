@@ -98,6 +98,7 @@ function parseSettings(v: Record<string, unknown>): ImportFile {
       intro: String(t.intro ?? ""),
       intro2: String(t.intro2 ?? ""),
       intro3: String(t.intro3 ?? ""),
+      openers: Array.isArray(t.openers) ? t.openers.map((o) => String(o)) : undefined,
       reminder: String(t.reminder ?? ""),
       received: String(t.received ?? ""),
       alsoReceived: String(t.alsoReceived ?? ""),

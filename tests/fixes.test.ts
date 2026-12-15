@@ -141,7 +141,8 @@ describe("{DEADLINE}", () => {
     const t = setup();
     t.settings.setTiming({ ...t.settings.timing(), replyDeadlineHours: 48 });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
-    expect(t.queued()[0]?.body).toContain("If we don't hear back within 2 days, your request will be closed.");
+    await t.bot.handleText({ fromJid: LID, text: "hi" }); // the intro (with the form) goes once they write
+    expect(t.queued().find((m) => m.kind === "form")?.body).toContain("If we don't hear back within 2 days, your request will be closed.");
   });
 });
 
@@ -238,7 +239,8 @@ describe("Settings: Timing tab", () => {
     const t = setup();
     const body = await (await t.web().request("/settings/timing")).text();
     expect(body).toMatch(/Close requests after <input id="replyDeadlineDays"[^>]*value="3"[^>]*> days with no reply/);
-    expect(body).toMatch(/Send <input id="reminderCount"[^>]*> reminder\(s\)/);
+    expect(body).not.toContain('id="reminderCount"'); // no reminders any more
+    expect(body).toContain("No reminders: someone who hasn't written gets one short opener");
     expect(body).toMatch(/Send at most <input id="maxPerDay"[^>]*value="60"[^>]*> messages a day/);
     const adv = body.indexOf("<summary>Show advanced settings");
     for (const id of ["introDelaySec_min", "quietMin_min", "gapSec_min", "reminderAfterHours", "warmup_enabled"]) expect(body.indexOf(`name="${id}"`), id).toBeGreaterThan(adv);
@@ -338,7 +340,7 @@ describe("application page", () => {
     await t.flush();
     const body = await (await t.web().request(`/applications/${id}`)).text();
     const history = body.slice(body.indexOf('<ol class="history">'));
-    for (const words of ["Join request received", "Intro sent", "Reply received", "Moved to review", "Rejected by User", "Rejection message sent"]) {
+    for (const words of ["Join request received", "Opener sent", "Reply received", "Moved to review", "Rejected by User", "Rejection message sent"]) {
       expect(history, words).toContain(words);
     }
     expect(history).not.toMatch(/NEEDS_REVIEW|REJECTED|->|message message/);

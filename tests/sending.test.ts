@@ -140,21 +140,21 @@ describe("the outbox follows the sending rules", () => {
     t.repo.enqueue({ kind: "rejected", toJid: "1@lid", body: "no", applicationId: id });
     t.repo.addMessage(id, "in", "hi");
     t.repo.enqueue({ kind: "approved", toJid: "1@lid", body: "yes", applicationId: id });
-    const rows = t.repo.db.prepare("SELECT kind, cold FROM outbox ORDER BY id").all();
+    const rows = t.repo.db.prepare("SELECT COALESCE(purpose, kind) AS kind, cold FROM outbox ORDER BY id").all();
     expect(rows).toEqual([
-      { kind: "intro", cold: 1 },
+      { kind: "opener", cold: 1 },
       { kind: "rejected", cold: 1 },
       { kind: "approved", cold: 0 },
     ]);
   });
 
-  it("the reply deadline counts from when the intro was actually sent", async () => {
+  it("the reply deadline counts from when the first message (the opener) was actually sent", async () => {
     const t = setup({ start: qatar("2026-12-10", "23:30").toISOString() });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     const queuedAt = t.clock.now.getTime();
     await t.flush(); // waits for the quiet hours to end
     const app = t.repo.listApplications()[0]!;
-    const sentAt = new Date(app.introSentAt!).getTime();
+    const sentAt = new Date(app.openerSentAt!).getTime();
     expect(sentAt).toBeGreaterThanOrEqual(qatar("2026-12-11", "08:00").getTime());
     expect(isExpired(app, new Date(queuedAt + 72 * HOUR), 72)).toBe(false);
     expect(isExpired(app, new Date(sentAt + 72 * HOUR - 1), 72)).toBe(false);

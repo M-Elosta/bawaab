@@ -3,9 +3,22 @@ import type { Application } from "../db/queries.ts";
 
 const HOUR = 3_600_000;
 
+/** Hours since the bot's first message (the opener, or the intro before openers existed). */
 function hoursSinceIntro(app: Application, now: Date): number | undefined {
-  if (!app.introSentAt) return undefined; // intro not sent yet: the clock hasn't started
-  return (now.getTime() - new Date(app.introSentAt).getTime()) / HOUR;
+  const first = app.openerSentAt ?? app.introSentAt;
+  if (!first) return undefined; // nothing sent yet: the clock hasn't started
+  return (now.getTime() - new Date(first).getTime()) / HOUR;
+}
+
+/**
+ * They wrote, got the intro with the form, and haven't written since, for
+ * `deadlineHours`: a person decides (they engaged, so no silent reject).
+ */
+export function isFormUnanswered(app: Application, lastMessageAt: string | undefined, now: Date, deadlineHours: number): boolean {
+  if (app.state !== "WAITING_REPLY" || app.repliedAt === null || !app.introSentAt) return false;
+  const sent = new Date(app.introSentAt).getTime();
+  if (lastMessageAt && new Date(lastMessageAt).getTime() >= sent) return false;
+  return (now.getTime() - sent) / HOUR >= deadlineHours;
 }
 
 /**
@@ -19,7 +32,7 @@ export function isReminderDue(app: Application, now: Date, afterHours: number, c
   return app.state === "WAITING_REPLY" && app.repliedAt === null && next <= count && h !== undefined && h >= next * afterHours;
 }
 
-/** WAITING_REPLY, intro sent at least `deadlineHours` ago. NEEDS_REVIEW and NEEDS_HUMAN never expire. */
+/** WAITING_REPLY, never wrote, opener (or old intro) sent at least `deadlineHours` ago. NEEDS_REVIEW and NEEDS_HUMAN never expire. */
 export function isExpired(app: Application, now: Date, deadlineHours: number): boolean {
   const h = hoursSinceIntro(app, now);
   // Someone who replied is never expired: their quiet period will move them to review.

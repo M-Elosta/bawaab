@@ -164,7 +164,8 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     quietMin: range("quietMin"),
     gapSec: range("gapSec"),
     reminderAfterHours: num("reminderAfterHours", LABELS.reminderAfterHours, TIMING_LIMITS.reminderAfterHours),
-    reminderCount: num("reminderCount", LABELS.reminderCount, TIMING_LIMITS.reminderCount),
+    // No reminders are sent any more; the old value is only kept when a form or file still has it.
+    reminderCount: input.reminderCount === undefined ? 0 : num("reminderCount", LABELS.reminderCount, TIMING_LIMITS.reminderCount),
     replyDeadlineHours:
       input.replyDeadlineDays !== undefined
         ? num("replyDeadlineDays", "Close requests after (days)", DEADLINE_DAYS_LIMITS) * 24

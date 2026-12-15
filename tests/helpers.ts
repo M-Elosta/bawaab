@@ -98,7 +98,7 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
   };
   /** Everything waiting in the outbox, oldest first (ignores the send time). */
   const queued = () =>
-    (repo.db.prepare("SELECT id, kind, to_jid AS toJid, body, not_before AS notBefore FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL ORDER BY id").all() as {
+    (repo.db.prepare("SELECT id, COALESCE(purpose, kind) AS kind, to_jid AS toJid, body, not_before AS notBefore FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL ORDER BY id").all() as {
       id: number;
       kind: string;
       toJid: string;
