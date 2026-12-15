@@ -9,6 +9,9 @@ export interface OptionalText {
 
 export interface GroupTexts {
   intro: string;
+  /** Optional other versions of the intro ("" = not used). One version is picked at random per applicant. */
+  intro2: string;
+  intro3: string;
   reminder: string;
   received: string;
   /** Sent when someone with an open application in another group asks to join this one. */
@@ -29,6 +32,8 @@ To confirm you're a CMU student, please copy this message, fill it in, and send 
 We only use these details to confirm you're a CMU student, and delete them within 30 days of a decision.
 
 If we don't hear back within {DEADLINE}, your request will be closed.`,
+  intro2: "",
+  intro3: "",
   reminder: `Assalamu alaikum, a quick reminder: please reply with your details so we can review your request to join {GROUP_NAME}:
 
 {FORM}
@@ -43,6 +48,8 @@ Requests close {DEADLINE} after they're made.`,
 
 export const TEXT_LABELS: Record<keyof GroupTexts, string> = {
   intro: "Intro (sent when they ask to join)",
+  intro2: "Intro, version 2 (optional)",
+  intro3: "Intro, version 3 (optional)",
   reminder: "Reminder",
   received: "Received (after they replied)",
   alsoReceived: "Also received (they already have a request open in another group)",
@@ -82,9 +89,22 @@ export function renderText(template: string, values: { groupName: string; form?:
 
 export type TextsResult = { ok: true; texts: GroupTexts } | { ok: false; error: string };
 
-/** Check texts from the settings form. Every text must be filled in, at most MAX_TEXT characters. */
+/** The intro versions in use: the intro, plus versions 2 and 3 if filled in. */
+export function introVersions(texts: Pick<GroupTexts, "intro" | "intro2" | "intro3">): string[] {
+  return [texts.intro, texts.intro2, texts.intro3].filter((t) => t.trim() !== "");
+}
+
+/** One intro version, picked at random (each equally likely). */
+export function pickIntro(texts: Pick<GroupTexts, "intro" | "intro2" | "intro3">, random: () => number = Math.random): string {
+  const versions = introVersions(texts);
+  return versions[Math.min(versions.length - 1, Math.floor(random() * versions.length))] ?? texts.intro;
+}
+
+/** Check texts from the settings form. Every text must be filled in (intro versions 2 and 3 are optional), at most MAX_TEXT characters. */
 export function validateTexts(input: {
   intro: string;
+  intro2?: string | undefined;
+  intro3?: string | undefined;
   reminder: string;
   received: string;
   alsoReceived: string;
@@ -95,6 +115,8 @@ export function validateTexts(input: {
   const clean = (s: string) => s.replace(/\r\n?/g, "\n").trim();
   const texts: GroupTexts = {
     intro: clean(input.intro),
+    intro2: clean(input.intro2 ?? ""),
+    intro3: clean(input.intro3 ?? ""),
     reminder: clean(input.reminder),
     received: clean(input.received),
     alsoReceived: clean(input.alsoReceived),
@@ -105,10 +127,14 @@ export function validateTexts(input: {
   for (const key of Object.keys(TEXT_LABELS) as (keyof GroupTexts)[]) {
     const v = texts[key];
     const text = typeof v === "string" ? v : v.text;
+    if (!text && (key === "intro2" || key === "intro3")) continue;
     if (!text) return { ok: false, error: `"${TEXT_LABELS[key]}" can't be empty.` };
     if (Array.from(text).length > MAX_TEXT) return { ok: false, error: `"${TEXT_LABELS[key]}" can be at most ${MAX_TEXT} characters.` };
   }
   if (!texts.intro.includes("{FORM}")) return { ok: false, error: "The intro must contain {FORM}, where the form lines go." };
+  for (const key of ["intro2", "intro3"] as const) {
+    if (texts[key] && !texts[key].includes("{FORM}")) return { ok: false, error: `"${TEXT_LABELS[key]}" must contain {FORM}, where the form lines go.` };
+  }
   return { ok: true, texts };
 }
 
@@ -131,6 +157,8 @@ export function parseStoredTexts(json: string | null | undefined): GroupTexts {
     const str = (s: unknown, d: string) => (typeof s === "string" && s.trim() ? s : d);
     return {
       intro: str(v.intro, DEFAULT_TEXTS.intro),
+      intro2: typeof v.intro2 === "string" ? v.intro2 : "",
+      intro3: typeof v.intro3 === "string" ? v.intro3 : "",
       reminder: str(v.reminder, DEFAULT_TEXTS.reminder),
       received: str(v.received, DEFAULT_TEXTS.received),
       alsoReceived: str(v.alsoReceived, DEFAULT_TEXTS.alsoReceived),

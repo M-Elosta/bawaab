@@ -20,7 +20,7 @@ describe("join requests", () => {
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     // random() = 0.5 -> halfway between 20 s and 90 s = 55 s.
     expect(t.queued()[0]?.notBefore).toBe("2026-12-10T09:00:55.000Z");
-    expect(await t.outbox.step()).toBe("idle"); // not yet
+    expect(await t.outbox.step()).toBe("waiting"); // queued, not due yet
     t.advance(55_000);
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent).toHaveLength(1);
@@ -184,11 +184,11 @@ describe("decide", () => {
     expect(t.repo.getApplication(app.id)?.state).toBe("WAITING_REPLY");
   });
 
-  it("changes nothing when WhatsApp is offline", async () => {
+  it("changes nothing when WhatsApp is offline (an approval; a reject waits and is retried)", async () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.connected = false;
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
+    const result = await t.bot.decide(app.id, "approve", "APPROVED", { actor: "user", action: "approved" });
     expect(result.ok === false && result.error).toContain("not connected");
     expect(t.wa.updates).toHaveLength(0);
   });

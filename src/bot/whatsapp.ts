@@ -21,6 +21,8 @@ export interface IncomingText {
   fromJid: string;
   altJid?: string | undefined;
   text: string;
+  /** WhatsApp's reference to this message, to mark it as read later. Opaque outside the adapter. */
+  ref?: unknown;
 }
 
 export interface Person {
@@ -72,11 +74,22 @@ export interface WhatsAppEvents {
   onConnected(): void | Promise<void>;
   /** A phone was freshly linked (new login), not just reconnected. */
   onNewLink?(): void | Promise<void>;
+  /** The connection closed. 401 = logged out, 403 = forbidden; undefined if WhatsApp gave no code. */
+  onDisconnected?(statusCode: number | undefined): void | Promise<void>;
+  /**
+   * WhatsApp's reach-out lock (error 463): messages to new contacts are blocked
+   * until `endsAt` (unknown when only a 463 error was seen). `active: false` = lifted.
+   */
+  onReachoutLock?(update: { active: boolean; endsAt?: Date | undefined }): void | Promise<void>;
 }
 
 export interface WhatsApp {
   isConnected(): boolean;
   sendText(toJid: string, text: string): Promise<void>;
+  /** Show (or stop showing) "typing..." in that chat. */
+  sendTyping(toJid: string, typing: boolean): Promise<void>;
+  /** Mark a received message as read (blue ticks). `ref` comes from IncomingText.ref. */
+  markRead(ref: unknown): Promise<void>;
   /** Pending "ask to join" requests for a group. */
   listJoinRequests(groupJid: string): Promise<Person[]>;
   listGroupMembers(groupJid: string): Promise<Person[]>;

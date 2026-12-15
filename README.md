@@ -150,11 +150,29 @@ Thank you, we received your details. We'll review your request soon.
 Read this before you deploy.
 
 - **Bawwab uses an unofficial WhatsApp library.** It is built on [Baileys](https://github.com/WhiskeySockets/Baileys), which talks to WhatsApp the way WhatsApp Web does. WhatsApp does not allow unofficial clients; using one breaks its terms of service.
-- **The number can be banned.** WhatsApp can block a number that behaves like a bot. Bawwab sends slowly (random gaps, a daily cap, a warm-up for new numbers, few messages per applicant), but there is no guarantee.
+- **The number can be banned.** WhatsApp can block a number that behaves like a bot. Bawwab tries hard to look human and backs off at the first warning signs (see [Protection against bans](#protection-against-bans)), but there is no guarantee.
 - **Use a dedicated number.** Never link your personal WhatsApp. Get a cheap prepaid SIM for the bot.
 - **WhatsApp updates can break it.** When WhatsApp changes its web client, Baileys needs an update and so might Bawwab.
 - **It is built around CMU.** The default form and texts ask for an Andrew ID and graduation year, and the directory link points to CMU. Both can be changed per group in **Settings > Groups > Edit messages and form**.
 - **The bot doesn't verify anyone by itself.** It collects details and keeps records. A person (or an AI agent, supervised by one) checks the directory and decides.
+
+## Protection against bans
+
+Bawwab sends few, slow, human-looking messages, watches for WhatsApp's warning signs, and stops by itself when they appear. Everything below has a default; the timings are on **Settings > Timing** (under **Show advanced settings**).
+
+- **Quiet hours:** no messages of any kind between 23:00 and 08:00. Messages due at night go out after 08:00, spread out with the normal gaps.
+- **Cold and warm messages:** intros and reminders go to people who haven't written to the bot yet ("cold"): 10 minutes to 3 hours apart. Replies to someone who wrote ("received", your messages from the dashboard) are "warm": they wait 3 to 20 minutes and go first.
+- **Bell-curve timing:** every random delay is picked on a bell curve, so most land near the middle of their range, like a person's.
+- **Typing and reading:** before each message the bot shows "typing..." for about as long as a person would take to type it, and it marks an applicant's message as read after about 30 seconds, never instantly (and not at night).
+- **Intro versions:** each group can have up to 3 versions of the intro; each applicant gets one at random.
+- **Ban-risk score:** disconnects, "forbidden" (403) and "logged out" (401) errors, failed sends and WhatsApp's limits add up to a score from 0 to 100 that goes down again over time. At **medium** every gap doubles. At **high** all sending, approvals and rejections pause and you get an alert; **Resume sending** on the Status page works once the score is below 40. At **critical** the alert says to stop for 24 to 48 hours before reconnecting.
+- **Reach-out lock (463):** when WhatsApp blocks messages to new contacts, intros and reminders wait until 10 minutes after the lock ends; replies to people who wrote still go out.
+- **After a reconnect:** no intros or reminders for 15 minutes.
+- **Approvals and rejections:** at most 3 per 10 minutes, 30 to 120 seconds apart. Extra ones wait in a queue (shown on Status and on the applicant's page) and run by themselves.
+
+Alerts for these (risk level changes, pause, resume, the 463 lock) go to the alert URL from **Settings > Alerts**. The score, its reasons, the lock and the queue are on the **Status** page.
+
+The ban-risk score, the reach-out lock, the reconnect hold and the approval limits are rewritten from [baileys-antiban](https://github.com/kobie3717/baileys-antiban) by Kobus Wentzel (MIT License). Only those parts are used, and the package itself is not installed. See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
 ## Quick start
 

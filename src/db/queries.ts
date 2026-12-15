@@ -2,6 +2,7 @@
 // becomes part of an SQL string.
 import { findMatch, type BlacklistEntry, type BlacklistKind } from "../core/blacklist.ts";
 import { canTransition, isFinal, OPEN_STATES, STATES, type Actor, type State } from "../core/states.ts";
+import { isColdMessage } from "../core/sending.ts";
 import type { DB } from "./connection.ts";
 
 export type Clock = () => Date;
@@ -90,6 +91,51 @@ export interface OutboxMessage {
   sentAt: string | null;
   attempts: number;
   lastError: string | null;
+  /** Cold: the bot reaches out first (long gaps). Warm: a reply to someone who wrote (goes first). */
+  cold: boolean;
+  notBefore: string | null;
+}
+
+/** An approve or reject waiting for its turn in WhatsApp. */
+export interface GroupOp {
+  id: number;
+  applicationId: number;
+  groupJid: string;
+  requesterJid: string;
+  action: "approve" | "reject";
+  /** The state to move to once WhatsApp confirms; null when the application was already decided. */
+  targetState: State | null;
+  actor: Actor;
+  eventAction: string;
+  detail: string | null;
+  note: string | null;
+  message: string | null;
+  createdAt: string;
+  notBefore: string | null;
+  attempts: number;
+  lastError: string | null;
+}
+
+export type NewGroupOp = Omit<GroupOp, "id" | "createdAt" | "attempts" | "lastError">;
+
+function toGroupOp(r: Row): GroupOp {
+  return {
+    id: r.id as number,
+    applicationId: r.application_id as number,
+    groupJid: r.group_jid as string,
+    requesterJid: r.requester_jid as string,
+    action: r.action as "approve" | "reject",
+    targetState: (r.target_state as State | null) ?? null,
+    actor: r.actor as Actor,
+    eventAction: r.event_action as string,
+    detail: (r.detail as string | null) ?? null,
+    note: (r.note as string | null) ?? null,
+    message: (r.message as string | null) ?? null,
+    createdAt: r.created_at as string,
+    notBefore: (r.not_before as string | null) ?? null,
+    attempts: r.attempts as number,
+    lastError: (r.last_error as string | null) ?? null,
+  };
 }
 
 /** Fields that can be changed without a state change. */
@@ -187,6 +233,8 @@ function toOutbox(r: Row): OutboxMessage {
     sentAt: (r.sent_at as string | null) ?? null,
     attempts: r.attempts as number,
     lastError: (r.last_error as string | null) ?? null,
+    cold: r.cold === 1,
+    notBefore: (r.not_before as string | null) ?? null,
   };
 }
 
@@ -198,6 +246,8 @@ function toBlacklist(r: Row): BlacklistEntry {
     reason: (r.reason as string | null) ?? null,
     createdAt: r.created_at as string,
     groupJid: (r.group_jid as string | null) ?? null,
+    hits: (r.hits as number | null) ?? 0,
+    lastHitAt: (r.last_hit_at as string | null) ?? null,
   };
 }
 
@@ -459,6 +509,11 @@ export class Repo {
 
   /** Add an entry (value must already be normalized). Returns false if it was already there. */
   /** groupJid null = every group. One entry per value: an existing value is left as it is. */
+  /** A blacklist entry just rejected someone. */
+  recordBlacklistHit(id: number): void {
+    this.db.prepare("UPDATE blacklist SET hits = hits + 1, last_hit_at = ? WHERE id = ?").run(this.nowIso(), id);
+  }
+
   addBlacklist(kind: BlacklistKind, value: string, reason: string | null, groupJid: string | null = null): boolean {
     const result = this.db
       .prepare("INSERT INTO blacklist (kind, value, reason, created_at, group_jid) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, value) DO NOTHING")
@@ -481,18 +536,46 @@ export class Repo {
   // ── Outbox ───────────────────────────────────────────────────────────────
 
   enqueue(msg: { kind: OutboxKind; toJid: string; body: string; applicationId: number | null; notBefore?: string | null }): number {
+    const hasWritten =
+      msg.applicationId !== null &&
+      !!this.db.prepare("SELECT 1 FROM messages WHERE application_id = ? AND direction = 'in' LIMIT 1").get(msg.applicationId);
+    const cold = isColdMessage(msg.kind, hasWritten) ? 1 : 0;
     const result = this.db
-      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(msg.kind, msg.toJid, msg.body, msg.applicationId, this.nowIso(), msg.notBefore ?? null);
+      .prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before, cold) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(msg.kind, msg.toJid, msg.body, msg.applicationId, this.nowIso(), msg.notBefore ?? null, cold);
     return Number(result.lastInsertRowid);
   }
 
-  /** Oldest message ready to send (not before its time) that hasn't failed too often. */
-  nextUnsent(maxAttempts: number): OutboxMessage | undefined {
+  /**
+   * The next message ready to send (not before its time, not failed too often):
+   * warm messages first, then cold ones (only if `allowCold`), oldest first.
+   */
+  nextUnsent(maxAttempts: number, allowCold = true): OutboxMessage | undefined {
     const row = this.db
-      .prepare("SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?) ORDER BY id LIMIT 1")
+      .prepare(
+        `SELECT * FROM outbox WHERE sent_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${allowCold ? "" : " AND cold = 0"}
+         ORDER BY cold, id LIMIT 1`,
+      )
       .get(maxAttempts, this.nowIso()) as Row | undefined;
     return row ? toOutbox(row) : undefined;
+  }
+
+  /** The earliest time a waiting warm or cold message may go (its not_before, or when it was queued). */
+  earliestUnsent(maxAttempts: number, cold: boolean): string | undefined {
+    const row = this.db
+      .prepare("SELECT MIN(COALESCE(not_before, created_at)) AS t FROM outbox WHERE sent_at IS NULL AND attempts < ? AND cold = ?")
+      .get(maxAttempts, cold ? 1 : 0) as { t: string | null };
+    return row.t ?? undefined;
+  }
+
+  /** Warm messages queued without a send time get one: when they were queued plus `delayMs()`. */
+  scheduleWarm(maxAttempts: number, delayMs: () => number): number {
+    const rows = this.db
+      .prepare("SELECT id, created_at FROM outbox WHERE sent_at IS NULL AND attempts < ? AND cold = 0 AND not_before IS NULL")
+      .all(maxAttempts) as { id: number; created_at: string }[];
+    const update = this.db.prepare("UPDATE outbox SET not_before = ? WHERE id = ?");
+    for (const r of rows) update.run(new Date(new Date(r.created_at).getTime() + delayMs()).toISOString(), r.id);
+    return rows.length;
   }
 
   /** When the last message was sent, if ever. */
@@ -519,6 +602,47 @@ export class Repo {
 
   countSentSince(iso: string): number {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at >= ?").get(iso) as { n: number }).n;
+  }
+
+  // ── Group operations waiting their turn ──────────────────────────────────
+
+  addGroupOp(op: NewGroupOp): number {
+    return Number(
+      this.db
+        .prepare(
+          `INSERT INTO group_ops (application_id, group_jid, requester_jid, action, target_state, actor, event_action, detail, note, message, created_at, not_before)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(op.applicationId, op.groupJid, op.requesterJid, op.action, op.targetState, op.actor, op.eventAction, op.detail, op.note, op.message, this.nowIso(), op.notBefore)
+        .lastInsertRowid,
+    );
+  }
+
+  /** The oldest waiting operation that may run now. */
+  nextGroupOp(): GroupOp | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM group_ops WHERE done_at IS NULL AND (not_before IS NULL OR not_before <= ?) ORDER BY id LIMIT 1")
+      .get(this.nowIso()) as Row | undefined;
+    return row ? toGroupOp(row) : undefined;
+  }
+
+  /** Every operation still waiting, oldest first. */
+  pendingGroupOps(): GroupOp[] {
+    return (this.db.prepare("SELECT * FROM group_ops WHERE done_at IS NULL ORDER BY id").all() as Row[]).map(toGroupOp);
+  }
+
+  pendingGroupOpFor(applicationId: number): GroupOp | undefined {
+    const row = this.db.prepare("SELECT * FROM group_ops WHERE done_at IS NULL AND application_id = ? ORDER BY id LIMIT 1").get(applicationId) as Row | undefined;
+    return row ? toGroupOp(row) : undefined;
+  }
+
+  finishGroupOp(id: number, outcome: "done" | "failed" | "gone" | "dropped", error?: string): void {
+    this.db.prepare("UPDATE group_ops SET done_at = ?, outcome = ?, last_error = ?, attempts = attempts + 1 WHERE id = ?").run(this.nowIso(), outcome, error ?? null, id);
+  }
+
+  /** Try again later (WhatsApp limited us, or it isn't connected). */
+  delayGroupOp(id: number, notBefore: string, error: string): void {
+    this.db.prepare("UPDATE group_ops SET not_before = ?, last_error = ?, attempts = attempts + 1 WHERE id = ?").run(notBefore, error.slice(0, 500), id);
   }
 
   /** This application's messages still waiting to be sent (not given up on). */

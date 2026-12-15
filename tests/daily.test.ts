@@ -44,6 +44,9 @@ describe("shouldRunDaily", () => {
 /** A setup where the clock starts at a given UTC time and a request arrives with its intro sent. */
 async function withWaitingApplication(start: string) {
   const t = setup({ start });
+  // These tests run the daily job around Fajr (about 05:00 in Qatar), inside the quiet
+  // hours. They test the job's timing, not sending, so the quiet hours are off here.
+  t.settings.setTiming({ ...t.settings.timing(), quietHours: { start: "00:00", end: "00:00" } });
   t.wa.pending.push({ jid: LID });
   await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
   await t.flush(); // intro sent "now"

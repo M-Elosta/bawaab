@@ -2,7 +2,7 @@
 // .env values are only first-run defaults: once something is saved in the
 // dashboard, the database wins.
 import type { Config } from "./config.ts";
-import { parseStoredTiming, type Timing } from "./core/timing.ts";
+import { parseStoredTiming, SENDING_DEFAULTS, type Timing } from "./core/timing.ts";
 import { warmupCap, warmupDay } from "./core/warmup.ts";
 import type { Repo } from "./db/queries.ts";
 import { Groups, type GroupDirectory } from "./groups.ts";
@@ -45,6 +45,7 @@ export class Settings implements BotSettings {
       reminderCount: 1,
       replyDeadlineHours: c.REPLY_DEADLINE_HOURS,
       maxPerDay: c.MAX_MESSAGES_PER_DAY,
+      ...structuredClone(SENDING_DEFAULTS),
     };
   }
 

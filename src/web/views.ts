@@ -339,6 +339,8 @@ export function applicationPage(
     fields: FormField[];
     edits: FieldEdit[];
     actions: DashboardAction[];
+    /** An approve or reject waiting in the WhatsApp queue, and about when it runs (ISO). */
+    queuedOp?: { action: "approve" | "reject"; at: string } | undefined;
     directory: DirectoryLink;
     warnings: string[];
     canMessage: boolean;
@@ -396,7 +398,9 @@ ${
       }</p>
 <label for="copy-id">Andrew ID to copy (select it, then copy)</label>
 <div class="ut"><span class="mk">⟦${ctx.marker ?? ""}⟧ start</span> <input id="copy-id" readonly value="${stripMarkers(app.andrewId)}" dir="auto"> <span class="mk">⟦${ctx.marker ?? ""}⟧ end</span></div>`
-    : html`<p>No Andrew ID was found in their messages. Read the conversation below, or <a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">open the CMU directory</a>.</p>`
+    : data.fields.some((f) => f.type === "andrew_id")
+      ? html`<p>No Andrew ID was found in their messages. Read the conversation below, or <a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">open the CMU directory</a>.</p>`
+      : ""
 }
 </section>
 
@@ -447,7 +451,9 @@ ${
 <section aria-labelledby="decide">
 <h2 id="decide">Decide</h2>
 ${
-  data.actions.length > 0
+  data.queuedOp
+    ? html`<p class="notice" role="status">Waiting in the WhatsApp queue: ${data.queuedOp.action === "approve" ? "approve" : "reject"} at about ${formatLocal(data.queuedOp.at, ctx.tz)}. WhatsApp allows only a few approvals and rejections at a time, so this runs automatically. Nothing else can be decided until then.</p>`
+    : data.actions.length > 0
     ? html`<form method="get" action="/applications/${app.id}/confirm">
   <label for="note">Note: what you checked${noteRequired ? " (required)" : " (optional)"}</label>
   <textarea id="note" name="note" maxlength="1000" dir="auto" ${noteRequired ? html`required` : ""}></textarea>
@@ -570,14 +576,22 @@ ${message(undefined, data.error)}
   );
 }
 
-export function bulkResultPage(ctx: PageContext, results: { id: number; ok: boolean; error?: string | undefined }[]): Html {
-  const ok = results.filter((r) => r.ok);
+export function bulkResultPage(ctx: PageContext, results: { id: number; ok: boolean; error?: string | undefined; queued?: string | undefined }[]): Html {
+  const ok = results.filter((r) => r.ok && !r.queued);
+  const queued = results.filter((r) => r.ok && r.queued);
   const failed = results.filter((r) => !r.ok);
   return layout(
     "Bulk approve",
     ctx,
     html`<h1>Bulk approve</h1>
 <p class="notice" role="status">Approved ${ok.length} of ${results.length}.</p>
+${
+  queued.length
+    ? html`<h2>Waiting in the WhatsApp queue (${queued.length})</h2>
+<p>WhatsApp allows at most 3 approvals and rejections per 10 minutes, a little apart. These will be approved automatically:</p>
+<ul>${queued.map((r) => html`<li><a href="/applications/${r.id}">Applicant #${r.id}</a>: about ${formatLocal(r.queued!, ctx.tz)}</li>`)}</ul>`
+    : ""
+}
 ${
   failed.length
     ? html`<h2>Not approved</h2><ul>${failed.map((r) => html`<li><a href="/applications/${r.id}">Applicant #${r.id}</a>: ${r.error ?? "failed"}</li>`)}</ul>`
@@ -611,7 +625,7 @@ ${
         ? html`<p>The blacklist is empty.</p>`
         : html`<div class="scroll"><table>
   <caption>Blacklist entries (${data.entries.length})</caption>
-  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th><th scope="col">Added at</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
+  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th><th scope="col">Added at</th><th scope="col">Rejected</th><th scope="col">Last rejected</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
   <tbody>${data.entries.map(
     (e) => html`<tr>
     <td>${e.kind === "phone" ? "Phone" : "Andrew ID"}</td>
@@ -619,6 +633,8 @@ ${
     <td dir="auto">${groupName(e.groupJid)}</td>
     <td dir="auto">${e.reason ?? ""}</td>
     <td>${formatLocal(e.createdAt, ctx.tz)}</td>
+    <td>${e.hits ?? 0} time${(e.hits ?? 0) === 1 ? "" : "s"}</td>
+    <td>${e.lastHitAt ? formatLocal(e.lastHitAt, ctx.tz) : "never"}</td>
     ${canEdit ? html`<td><a href="/blacklist/${e.id}/confirm-remove">Remove ${e.kind === "phone" ? "phone" : "Andrew ID"} ${e.value}</a></td>` : ""}
   </tr>`,
   )}</tbody>

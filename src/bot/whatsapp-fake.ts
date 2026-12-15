@@ -5,6 +5,10 @@ import { normalizeJid, phoneFromPnJid } from "./whatsapp.ts";
 export class FakeWhatsApp implements WhatsApp {
   connected = true;
   sent: { to: string; text: string }[] = [];
+  /** "typing..." on and off, in order. */
+  typing: { to: string; on: boolean }[] = [];
+  /** Messages marked as read. */
+  reads: unknown[] = [];
   /** Pending join requests, as WhatsApp would list them. */
   pending: Person[] = [];
   /** Current group members. */
@@ -58,6 +62,14 @@ export class FakeWhatsApp implements WhatsApp {
       throw new Error("fake send failure");
     }
     this.sent.push({ to: toJid, text });
+  }
+
+  async sendTyping(toJid: string, on: boolean): Promise<void> {
+    this.typing.push({ to: toJid, on });
+  }
+
+  async markRead(ref: unknown): Promise<void> {
+    this.reads.push(ref);
   }
 
   async listJoinRequests(): Promise<Person[]> {

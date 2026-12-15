@@ -4,7 +4,8 @@ import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Bot } from "../bot/handlers.ts";
 import QRCode from "qrcode";
-import { MAX_SEND_ATTEMPTS, sentTodayCount } from "../bot/outbox.ts";
+import { MAX_SEND_ATTEMPTS, nextDueAt, sentTodayCount } from "../bot/outbox.ts";
+import { quietHoursEnd } from "../core/sending.ts";
 import { phoneFromPnJid, type GroupInfo, type WhatsApp } from "../bot/whatsapp.ts";
 import { maskPhone, type Config } from "../config.ts";
 import { normalizePhone } from "../core/blacklist.ts";
@@ -12,6 +13,7 @@ import { formatClock, formatLocal, localDate, nextDate } from "../core/time.ts";
 import { historyLines } from "../core/history.ts";
 import { fajrTime, nextDailyRun } from "../scheduler/fajr.ts";
 import type { Settings } from "../settings.ts";
+import type { Protection } from "../protection.ts";
 import { isBlacklistKind, normalizeBlacklistValue } from "../core/blacklist.ts";
 import {
   availableActions,
@@ -85,6 +87,8 @@ import {
 export interface WebDeps {
   repo: Repo;
   bot: Bot;
+  /** Anti-ban protections: ban-risk score, pause and resume. */
+  protection?: Protection | undefined;
   wa: WhatsApp;
   settings: Settings;
   config: Pick<
@@ -107,6 +111,7 @@ const DONE_MESSAGES: Record<string, string> = {
   reject: "Rejected.",
   reject_blacklist: "Rejected and blacklisted.",
   needs_human: "Marked as needing a human.",
+  queued: "Waiting in the WhatsApp queue: WhatsApp allows only a few approvals and rejections at a time (at most 3 per 10 minutes). It will be done automatically; the time is shown below.",
   note: "Note saved.",
   fields: "Fields saved.",
   message: "Message queued. It will be sent after the usual random gap.",
@@ -298,7 +303,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
       nearBlacklisted: nearBlacklist(repo.listBlacklist(), { phone: application.phone, andrewId: application.andrewId }),
     });
     const blacklisted = repo.findBlacklisted({ phone: application.phone, andrewId: application.andrewId, groupJid: application.groupJid });
-    if (blacklisted && isOpen(application.state)) warnings.unshift(`Their ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"} is on the blacklist.`);
+    if (blacklisted) {
+      warnings.unshift(`On the blacklist: ${blacklisted.reason ?? "no reason given"} (their ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}).`);
+    }
     return c.html(
       applicationPage(
         { ...ctx(c), marker: newMarkerCode((n) => randomBytes(n)) },
@@ -309,7 +316,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
           messages: repo.listMessages(id),
           fields: settings.groups.formFor(application.groupJid),
           edits: repo.listFieldEdits(id),
-          actions: availableActions(application.state, c.get("role"), perms()),
+          // While an approve or reject waits in the WhatsApp queue, nothing else can be decided.
+          queuedOp: queuedOpInfo(id),
+          actions: repo.pendingGroupOpFor(id) ? [] : availableActions(application.state, c.get("role"), perms()),
           directory: directoryLink(config.DIRECTORY_LOOKUP_URL, application.andrewId),
           warnings,
           canMessage: c.get("role") === "user",
@@ -318,6 +327,11 @@ export function createApp(deps: WebDeps): Hono<Env> {
       ),
       status,
     );
+  };
+
+  const queuedOpInfo = (id: number) => {
+    const op = repo.pendingGroupOpFor(id);
+    return op ? { action: op.action, at: op.notBefore ?? op.createdAt } : undefined;
   };
 
   app.get("/applications/:id", (c) => {
@@ -337,6 +351,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const role = c.get("role");
     const note = str(c.req.query("note"), MAX_NOTE);
     if (!isDashboardAction(action)) return c.html(errorPage(ctx(c), "Unknown action", "That action does not exist.", back), 400);
+    if (repo.pendingGroupOpFor(id)) return c.html(errorPage(ctx(c), "Not possible", "This application is already waiting in the WhatsApp queue.", back), 409);
     const problem = checkAction(role, application.state, action, note);
     if (problem) return c.html(errorPage(ctx(c), "Not possible", problem.text, back), problem.status);
     const rejected = settings.groups.get(application.groupJid)?.texts.rejected;
@@ -364,6 +379,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const role = c.get("role");
     const note = str(body.note, MAX_NOTE) || null;
     if (!isDashboardAction(action)) return showApplication(c, id, { error: "Unknown action. Nothing was changed." }, 400);
+    if (repo.pendingGroupOpFor(id)) return showApplication(c, id, { error: "This application is already waiting in the WhatsApp queue. Nothing was changed." }, 409);
     const problem = checkAction(role, application.state, action, note ?? "");
     if (problem) return c.html(errorPage(ctx(c), "Not possible", `${problem.text} Nothing was changed.`, { href: `/applications/${id}`, label: `Back to Applicant #${id}` }), problem.status);
 
@@ -374,7 +390,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       alsoBlacklist: role === "user" && action === "reject" && body.also_blacklist === "1",
       message: sendMessage ? messageText : null,
     });
-    if (result.ok) return c.redirect(`/applications/${id}?done=${action}`, 303);
+    if (result.ok) return c.redirect(`/applications/${id}?done=${result.queued ? "queued" : action}`, 303);
     return showApplication(c, id, { error: result.error }, result.status);
   });
 
@@ -471,7 +487,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       const apps = ids.map((i) => repo.getApplication(i)).filter((a): a is NonNullable<typeof a> => !!a && a.state === "NEEDS_REVIEW");
       return c.html(bulkConfirmPage(ctx(c), { apps, groupName, error: "Write a note saying what you checked." }), 400);
     }
-    const results: { id: number; ok: boolean; error?: string }[] = [];
+    const results: { id: number; ok: boolean; error?: string; queued?: string }[] = [];
     for (const id of ids) {
       const application = repo.getApplication(id);
       if (!application || application.state !== "NEEDS_REVIEW") {
@@ -479,7 +495,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         continue;
       }
       const r = await performAction(deps, id, "approve", role, note);
-      results.push(r.ok ? { id, ok: true } : { id, ok: false, error: r.error });
+      results.push(r.ok ? { id, ok: true, ...(r.queued ? { queued: r.queued } : {}) } : { id, ok: false, error: r.error });
     }
     return c.html(bulkResultPage(ctx(c), results));
   });
@@ -579,6 +595,13 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const tomorrows = fajrTime(nextDate(today), config.LAT, config.LNG, config.FAJR_OFFSET_MINUTES);
     const next = nextDailyRun(now, todays, tomorrows, repo.getMeta("last_daily_run"), today);
     const lastRunAt = repo.getMeta("last_daily_run_at");
+    const timing = settings.timing();
+    const due = nextDueAt(repo, timing, config.TZ, deps.protection);
+    const ops = repo.pendingGroupOps();
+    const opWait = bot.groupOpWaitUntil();
+    const firstOp = ops[0]?.notBefore;
+    const nextOp = ops.length ? [firstOp, opWait?.toISOString()].filter((x): x is string => !!x).sort().at(-1) ?? now.toISOString() : undefined;
+    const done = c.req.query("done");
     return c.html(
       statusPage(ctx(c), {
         link: wa.linkStatus(),
@@ -590,14 +613,27 @@ export function createApp(deps: WebDeps): Hono<Env> {
           sentToday: sentTodayCount(repo, config.TZ),
           maxPerDay: settings.dailyCap(),
           warmupDay: settings.warmupDay(),
+          quietUntil: quietHoursEnd(now, config.TZ, timing.quietHours)?.toISOString(),
+          nextDue: due ? (due.getTime() <= now.getTime() ? "now" : due.toISOString()) : undefined,
         },
         daily: {
           todaysFajr: formatLocal(todays.toISOString(), config.TZ),
           lastRun: lastRunAt ? formatLocal(lastRunAt, config.TZ) : undefined,
           nextRun: next === "due" ? "due" : formatLocal(next.toISOString(), config.TZ),
         },
+        protection: deps.protection?.status(),
+        groupOps: { waiting: ops.length, nextAt: nextOp },
+        ...(done === "resumed" ? { notice: "Sending resumed." } : {}),
       }),
     );
+  });
+
+  // "Resume sending" after an automatic pause (user only). Works only below a score of 40.
+  app.post("/status/resume", userOnly, (c) => {
+    const result = deps.protection?.resume() ?? { ok: true as const };
+    if (!result.ok) return c.html(errorPage(ctx(c), "Not yet", result.error, { href: "/status", label: "Back to Status" }), 409);
+    repo.addEvent(null, "user", "sending_resumed", "Sending resumed from the Status page");
+    return c.redirect("/status?done=resumed", 303);
   });
 
   app.get("/whatsapp", async (c) => {
@@ -751,6 +787,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
     if (!name) return c.html(groupSettingsPage(ctx(c), { ...found, error: "Enter the group name used in messages." }), 400);
     const result = validateTexts({
       intro: t("intro"),
+      intro2: t("intro2"),
+      intro3: t("intro3"),
       reminder: t("reminder"),
       received: t("received"),
       alsoReceived: t("alsoReceived"),
@@ -975,7 +1013,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     actor: Role,
     note: string | null,
     opts: { alsoBlacklist?: boolean; message?: string | null } = {},
-  ): Promise<{ ok: true } | { ok: false; error: string; status: 409 | 502 }> {
+  ): Promise<{ ok: true; queued?: string | undefined } | { ok: false; error: string; status: 409 | 502 }> {
     const target = DASHBOARD_ACTIONS[action].to;
     if (action === "needs_human") {
       try {
@@ -1004,7 +1042,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         d.repo.addEvent(id, actor, "blacklist_add", "Their Andrew ID was added to the blacklist");
       }
     }
-    if (result.ok) return { ok: true };
+    if (result.ok) return { ok: true, queued: result.queued };
     return { ok: false, error: result.error, status: result.cancelled ? 409 : 502 };
   }
 }

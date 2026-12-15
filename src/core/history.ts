@@ -143,6 +143,21 @@ export function describeEvent(e: HistoryEvent): HistoryLine | undefined {
       return line(`Added to the blacklist by ${by(e.actor)}`, /^phone /.test(e.detail ?? "") ? "phone number" : /andrew/i.test(e.detail ?? "") ? "Andrew ID" : undefined);
     case "whatsapp_error":
       return line("WhatsApp error", detail);
+    case "whatsapp_rejected":
+      return line("Rejected in WhatsApp");
+    case "whatsapp_reject_failed":
+      return line("Reject failed in WhatsApp", detail);
+    case "group_op_retry":
+      return line("WhatsApp wasn't connected; trying again", detail);
+    case "group_op_queued":
+      return line(`${e.detail === "approve" ? "Approval" : "Rejection"} waiting in the WhatsApp queue (WhatsApp allows only a few at a time)`);
+    case "group_op_limited":
+      return line("WhatsApp limited approvals and rejections; trying again in 10 minutes", detail);
+    case "group_op_dropped": {
+      const m = /^(approve|reject): the application is already (\w+)/.exec(e.detail ?? "");
+      const state = m?.[2] && (STATES as readonly string[]).includes(m[2]) ? STATE_LABELS[m[2] as State].toLowerCase() : undefined;
+      return line(`Queued ${m?.[1] === "approve" ? "approval" : "rejection"} not done${state ? `: the application was already ${state}` : ""}`);
+    }
     default: {
       const words = e.action.replace(/_/g, " ");
       return line(words.charAt(0).toUpperCase() + words.slice(1), detail);
