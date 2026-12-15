@@ -398,7 +398,9 @@ ${
       }</p>
 <label for="copy-id">Andrew ID to copy (select it, then copy)</label>
 <div class="ut"><span class="mk">⟦${ctx.marker ?? ""}⟧ start</span> <input id="copy-id" readonly value="${stripMarkers(app.andrewId)}" dir="auto"> <span class="mk">⟦${ctx.marker ?? ""}⟧ end</span></div>`
-    : html`<p>No Andrew ID was found in their messages. Read the conversation below, or <a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">open the CMU directory</a>.</p>`
+    : data.fields.some((f) => f.type === "andrew_id")
+      ? html`<p>No Andrew ID was found in their messages. Read the conversation below, or <a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">open the CMU directory</a>.</p>`
+      : ""
 }
 </section>
 
@@ -623,7 +625,7 @@ ${
         ? html`<p>The blacklist is empty.</p>`
         : html`<div class="scroll"><table>
   <caption>Blacklist entries (${data.entries.length})</caption>
-  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th><th scope="col">Added at</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
+  <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th><th scope="col">Added at</th><th scope="col">Rejected</th><th scope="col">Last rejected</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
   <tbody>${data.entries.map(
     (e) => html`<tr>
     <td>${e.kind === "phone" ? "Phone" : "Andrew ID"}</td>
@@ -631,6 +633,8 @@ ${
     <td dir="auto">${groupName(e.groupJid)}</td>
     <td dir="auto">${e.reason ?? ""}</td>
     <td>${formatLocal(e.createdAt, ctx.tz)}</td>
+    <td>${e.hits ?? 0} time${(e.hits ?? 0) === 1 ? "" : "s"}</td>
+    <td>${e.lastHitAt ? formatLocal(e.lastHitAt, ctx.tz) : "never"}</td>
     ${canEdit ? html`<td><a href="/blacklist/${e.id}/confirm-remove">Remove ${e.kind === "phone" ? "phone" : "Andrew ID"} ${e.value}</a></td>` : ""}
   </tr>`,
   )}</tbody>

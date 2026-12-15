@@ -184,11 +184,11 @@ describe("decide", () => {
     expect(t.repo.getApplication(app.id)?.state).toBe("WAITING_REPLY");
   });
 
-  it("changes nothing when WhatsApp is offline", async () => {
+  it("changes nothing when WhatsApp is offline (an approval; a reject waits and is retried)", async () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.connected = false;
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
+    const result = await t.bot.decide(app.id, "approve", "APPROVED", { actor: "user", action: "approved" });
     expect(result.ok === false && result.error).toContain("not connected");
     expect(t.wa.updates).toHaveLength(0);
   });

@@ -303,7 +303,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
       nearBlacklisted: nearBlacklist(repo.listBlacklist(), { phone: application.phone, andrewId: application.andrewId }),
     });
     const blacklisted = repo.findBlacklisted({ phone: application.phone, andrewId: application.andrewId, groupJid: application.groupJid });
-    if (blacklisted && isOpen(application.state)) warnings.unshift(`Their ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"} is on the blacklist.`);
+    if (blacklisted) {
+      warnings.unshift(`On the blacklist: ${blacklisted.reason ?? "no reason given"} (their ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}).`);
+    }
     return c.html(
       applicationPage(
         { ...ctx(c), marker: newMarkerCode((n) => randomBytes(n)) },

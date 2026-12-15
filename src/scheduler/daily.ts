@@ -49,7 +49,10 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
       action: "blacklisted",
       detail: `Matches a blacklisted ${entry.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
     });
-    if (result.ok) blacklisted++;
+    if (result.ok) {
+      repo.recordBlacklistHit(entry.id);
+      blacklisted++;
+    }
   }
 
   // 3. Reminders, only for enabled groups (each in its group's words).

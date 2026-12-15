@@ -49,6 +49,9 @@ export type DecisionResult =
 /** Read receipts: a bell curve centred on 30 seconds, between 5 and 120. */
 export const READ_DELAY_SEC = { centre: 30, sd: 15, min: 5, max: 120 } as const;
 
+/** A reject while WhatsApp isn't connected is tried again after this long (and every 15 s after). */
+const RETRY_OFFLINE_MS = 60_000;
+
 /** Meta keys for the group-operation limits. */
 export const GROUP_OP_TIMES_KEY = "group_op_times";
 export const NEXT_GROUP_OP_KEY = "next_group_op_at";
@@ -144,6 +147,7 @@ export class Bot {
       }
       const blacklisted = repo.findBlacklisted({ phone, groupJid: event.groupJid });
       if (blacklisted) {
+        repo.recordBlacklistHit(blacklisted.id);
         const app = repo.createApplication({
           groupJid: event.groupJid,
           requesterJid: event.requesterJid,
@@ -383,7 +387,8 @@ export class Bot {
       action: "blacklisted",
       detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
     });
-    if (!result.ok) this.deps.logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
+    if (result.ok) this.deps.repo.recordBlacklistHit(blacklisted.id);
+    else this.deps.logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");
     return true;
   }
 
@@ -529,8 +534,7 @@ export class Bot {
     if (repo.pendingGroupOpFor(app.id)) {
       return { ok: false, cancelled: false, error: "This application is already waiting in the WhatsApp queue. Nothing was changed." };
     }
-    if (!wa.isConnected()) return { ok: false, cancelled: false, error: "WhatsApp is not connected right now, so nothing was changed. Try again in a minute." };
-    return this.groupOp({
+    const op: NewGroupOp = {
       applicationId: app.id,
       groupJid: app.groupJid,
       requesterJid: app.requesterJid,
@@ -542,7 +546,15 @@ export class Bot {
       note: opts.note ?? null,
       message: opts.message ?? null,
       notBefore: null,
-    });
+    };
+    if (!wa.isConnected()) {
+      if (decision === "approve") {
+        return { ok: false, cancelled: false, error: "WhatsApp is not connected right now, so nothing was changed. Try again in a minute." };
+      }
+      // A reject waits and is retried once WhatsApp is back.
+      return this.queueGroupOp(op, new Date(repo.now().getTime() + RETRY_OFFLINE_MS));
+    }
+    return this.groupOp(op);
   }
 
   /** Run the operation now if the limits allow, else queue it. */
@@ -580,6 +592,8 @@ export class Bot {
       };
       if (result.ok) {
         finish("done");
+        // Every reject says in the history that WhatsApp confirmed it.
+        if (op.action === "reject") repo.addEvent(app.id, "whatsapp", "whatsapp_rejected", null);
         if (!op.targetState) return { ok: true, app };
         const fields = op.note ? { note: op.note } : undefined;
         const updated = repo.transition(app.id, op.targetState, { actor: op.actor, action: op.eventAction, detail: op.detail, ...(fields ? { fields } : {}) });
@@ -594,6 +608,7 @@ export class Bot {
       }
       if (result.gone) {
         finish("gone", result.error);
+        if (op.action === "reject") repo.addEvent(app.id, "bot", "whatsapp_reject_failed", `the request no longer exists in WhatsApp (${result.error})`);
         if (op.targetState && isOpen(app.state)) {
           repo.transition(app.id, "CANCELLED", {
             actor: "bot",
@@ -610,8 +625,14 @@ export class Bot {
         repo.addEvent(app.id, "bot", "group_op_limited", `WhatsApp said ${limited}`);
         return this.queueGroupOp(op, new Date(repo.now().getTime() + GROUP_OP_LIMIT.windowMs), existingId, result.error);
       }
+      // The connection dropped during the call: wait for WhatsApp and try again.
+      if (!wa.isConnected()) {
+        repo.addEvent(app.id, "bot", "group_op_retry", result.error);
+        return this.queueGroupOp(op, new Date(repo.now().getTime() + RETRY_OFFLINE_MS), existingId, result.error);
+      }
       finish("failed", result.error);
-      repo.addEvent(app.id, "bot", "whatsapp_error", `Could not ${op.action} in WhatsApp: ${result.error}`);
+      if (op.action === "reject") repo.addEvent(app.id, "bot", "whatsapp_reject_failed", result.error);
+      else repo.addEvent(app.id, "bot", "whatsapp_error", `Could not ${op.action} in WhatsApp: ${result.error}`);
       return { ok: false, cancelled: false, error: `WhatsApp refused to ${op.action}: ${result.error}. Nothing was changed.` };
     } catch (err) {
       if (err instanceof TransitionError) return { ok: false, cancelled: false, error: err.message };

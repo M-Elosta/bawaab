@@ -27,6 +27,10 @@ export interface BlacklistEntry {
   createdAt: string;
   /** null = applies to every group. */
   groupJid: string | null;
+  /** How many times this entry rejected someone. */
+  hits?: number;
+  /** When it last did (ISO). */
+  lastHitAt?: string | null;
 }
 
 /** The first entry matching the phone or the Andrew ID (for this group, or every group), if any. */

@@ -40,6 +40,9 @@ function fill(db: Database.Database): void {
   db.prepare("INSERT INTO messages (application_id, direction, text, at) VALUES (2, 'in', 'Name: Sample Applicant', ?)").run(at);
   db.prepare("INSERT INTO messages (application_id, direction, text, at) VALUES (2, 'out', 'Intro', ?)").run(at);
   db.prepare("INSERT INTO blacklist (kind, value, reason, created_at, group_jid) VALUES ('phone', '97400000099', 'spam', ?, NULL)").run(at);
+  // Applicant 3 was rejected on arrival because of this entry.
+  db.prepare("INSERT INTO blacklist (kind, value, reason, created_at, group_jid) VALUES ('phone', '97400000003', 'repeat spam', ?, NULL)").run(at);
+  db.prepare("INSERT INTO events (application_id, at, actor, action, detail) VALUES (3, '2026-12-02T08:00:00.000Z', 'bot', 'requested', 'Blacklisted phone number. Rejected without a message. Source: event.')").run();
   db.prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, not_before) VALUES ('intro', '1@lid', 'Intro', 1, ?, NULL)").run(at);
   db.prepare("INSERT INTO outbox (kind, to_jid, body, application_id, created_at, sent_at, attempts) VALUES ('received', '2@lid', 'Thanks', 2, ?, ?, 1)").run(at, at);
   db.prepare("INSERT INTO meta (key, value) VALUES ('timing', ?), ('alert_url', 'https://ntfy.example/x'), ('warmup_enabled', '1')").run(
@@ -73,7 +76,7 @@ describe("anti-ban migrations keep existing data unchanged", () => {
     expect(db.pragma("foreign_key_check")).toEqual([]);
   });
 
-  it("only adds: the new outbox column is filled in from the message kind", () => {
+  it("only adds: new columns are filled in (outbox cold, blacklist counts), and the new table is empty", () => {
     const db = atSchema6();
     fill(db);
     migrate(db);
@@ -83,5 +86,10 @@ describe("anti-ban migrations keep existing data unchanged", () => {
     ]);
     // 008: a new, empty table for approvals and rejections waiting their turn.
     expect(db.prepare("SELECT COUNT(*) AS n FROM group_ops").get()).toEqual({ n: 0 });
+    // 009: blacklist counts filled in from the history already there.
+    expect(db.prepare("SELECT value, hits, last_hit_at FROM blacklist ORDER BY id").all()).toEqual([
+      { value: "97400000099", hits: 0, last_hit_at: null },
+      { value: "97400000003", hits: 1, last_hit_at: "2026-12-02T08:00:00.000Z" },
+    ]);
   });
 });

@@ -143,6 +143,12 @@ export function describeEvent(e: HistoryEvent): HistoryLine | undefined {
       return line(`Added to the blacklist by ${by(e.actor)}`, /^phone /.test(e.detail ?? "") ? "phone number" : /andrew/i.test(e.detail ?? "") ? "Andrew ID" : undefined);
     case "whatsapp_error":
       return line("WhatsApp error", detail);
+    case "whatsapp_rejected":
+      return line("Rejected in WhatsApp");
+    case "whatsapp_reject_failed":
+      return line("Reject failed in WhatsApp", detail);
+    case "group_op_retry":
+      return line("WhatsApp wasn't connected; trying again", detail);
     case "group_op_queued":
       return line(`${e.detail === "approve" ? "Approval" : "Rejection"} waiting in the WhatsApp queue (WhatsApp allows only a few at a time)`);
     case "group_op_limited":

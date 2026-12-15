@@ -246,6 +246,8 @@ function toBlacklist(r: Row): BlacklistEntry {
     reason: (r.reason as string | null) ?? null,
     createdAt: r.created_at as string,
     groupJid: (r.group_jid as string | null) ?? null,
+    hits: (r.hits as number | null) ?? 0,
+    lastHitAt: (r.last_hit_at as string | null) ?? null,
   };
 }
 
@@ -507,6 +509,11 @@ export class Repo {
 
   /** Add an entry (value must already be normalized). Returns false if it was already there. */
   /** groupJid null = every group. One entry per value: an existing value is left as it is. */
+  /** A blacklist entry just rejected someone. */
+  recordBlacklistHit(id: number): void {
+    this.db.prepare("UPDATE blacklist SET hits = hits + 1, last_hit_at = ? WHERE id = ?").run(this.nowIso(), id);
+  }
+
   addBlacklist(kind: BlacklistKind, value: string, reason: string | null, groupJid: string | null = null): boolean {
     const result = this.db
       .prepare("INSERT INTO blacklist (kind, value, reason, created_at, group_jid) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, value) DO NOTHING")
