@@ -3,12 +3,14 @@
 import type { Config } from "../config.ts";
 import type { BotSettings } from "../settings.ts";
 import { primaryValues, readConversation, readForm, renderForm, storableMessage, type Answer } from "../core/form.ts";
-import { pick } from "../core/timing.ts";
+import { gaussianAround, gaussianBetween, pick } from "../core/timing.ts";
+import { quietHoursEnd } from "../core/sending.ts";
 import { isOpen, TRANSITIONS, type Actor, type State } from "../core/states.ts";
 import { localYear } from "../core/time.ts";
-import { TransitionError, type AnswerSource, type Application, type ApplicationUpdate, type Repo } from "../db/queries.ts";
+import { TransitionError, type AnswerSource, type Application, type ApplicationUpdate, type NewGroupOp, type Repo } from "../db/queries.ts";
+import { classifyGroupOpError, GROUP_OP_GAP_SEC, GROUP_OP_LIMIT, groupOpWaitUntil, type GroupOpErrorCode } from "../antiban/group-ops.ts";
 import type { Logger } from "../logger.ts";
-import { DEFAULT_TEXTS, renderText, formatDeadline, type GroupTexts } from "../core/texts.ts";
+import { DEFAULT_TEXTS, renderText, formatDeadline, pickIntro, type GroupTexts } from "../core/texts.ts";
 import {
   normalizeJid,
   phoneFromPnJid,
@@ -31,14 +33,31 @@ export interface BotDeps {
   logger: Logger;
   /** Waits before checking group membership after an admin handled a request in WhatsApp. */
   sleep?: (ms: number) => Promise<void>;
+  protection?: BotProtection | undefined;
+  /** Run `fn` after `ms` (read receipts). Tests pass their own. */
+  schedule?: (ms: number, fn: () => void) => void;
 }
 
 /** Messages a decision can send, per the group's settings. */
 export type DecisionMessageKind = "approved" | "rejected" | "expired";
 
 export type DecisionResult =
-  | { ok: true; app: Application }
+  /** `queued`: waiting in the WhatsApp queue until about this time (ISO); the application is unchanged until then. */
+  | { ok: true; app: Application; queued?: string }
   | { ok: false; cancelled: boolean; error: string };
+
+/** Read receipts: a bell curve centred on 30 seconds, between 5 and 120. */
+export const READ_DELAY_SEC = { centre: 30, sd: 15, min: 5, max: 120 } as const;
+
+/** Meta keys for the group-operation limits. */
+export const GROUP_OP_TIMES_KEY = "group_op_times";
+export const NEXT_GROUP_OP_KEY = "next_group_op_at";
+
+/** What the bot asks the anti-ban protections (src/protection.ts). */
+export interface BotProtection {
+  pausedReason(): string | undefined;
+  onGroupOpError(code: GroupOpErrorCode): void;
+}
 
 export interface ReconcileResult {
   created: number;
@@ -133,12 +152,20 @@ export class Bot {
           actor: "bot",
           detail: `Blacklisted phone number. Rejected without a message. Source: ${source}.`,
         });
-        const result = await this.deps.wa.updateJoinRequest(app.groupJid, app.requesterJid, "reject").catch((err: unknown) => ({
-          ok: false as const,
-          gone: false,
-          error: err instanceof Error ? err.message : String(err),
-        }));
-        if (!result.ok) repo.addEvent(app.id, "bot", "whatsapp_error", `Could not reject in WhatsApp: ${result.error}`);
+        // Already decided (REJECTED); only WhatsApp is left. Follows the group-operation limits.
+        await this.groupOp({
+          applicationId: app.id,
+          groupJid: app.groupJid,
+          requesterJid: app.requesterJid,
+          action: "reject",
+          targetState: null,
+          actor: "bot",
+          eventAction: "blacklisted",
+          detail: null,
+          note: null,
+          message: null,
+          notBefore: null,
+        });
         logger.info({ applicationId: app.id }, "blacklisted requester rejected");
         return;
       }
@@ -155,7 +182,8 @@ export class Bot {
         repo.enqueue({
           kind: "intro",
           toJid: app.requesterJid,
-          body: this.groupText(app.groupJid, (t) => t.intro),
+          // One of the group's intro versions, picked at random for each applicant.
+          body: this.groupText(app.groupJid, (t) => pickIntro(t, this.random)),
           applicationId: app.id,
           notBefore: this.introSendTime(),
         });
@@ -241,6 +269,7 @@ export class Bot {
     // One private chat, so a message counts for all of this person's open applications.
     const apps = repo.findOpenApplications([msg.fromJid, msg.altJid], phone);
     if (apps.length === 0) return;
+    this.scheduleRead(msg);
     const stored = storableMessage(msg.text);
     const quietUntil = new Date(repo.now().getTime() + pick(settings.timing().quietMin, this.random) * 60_000).toISOString();
 
@@ -358,6 +387,24 @@ export class Bot {
     return true;
   }
 
+  /**
+   * Mark an applicant's message as read like a person would: after a bell-curve
+   * delay centred on 30 seconds (5 to 120), never instantly, and not during the
+   * quiet hours (then a little after they end).
+   */
+  private scheduleRead(msg: IncomingText): void {
+    if (msg.ref === undefined) return;
+    const { repo, wa, config, settings, logger } = this.deps;
+    const delayMs = Math.round(gaussianAround(READ_DELAY_SEC.centre, READ_DELAY_SEC.sd, READ_DELAY_SEC.min, READ_DELAY_SEC.max, this.random) * 1000);
+    const now = repo.now();
+    const quietEnd = quietHoursEnd(new Date(now.getTime() + delayMs), config.TZ, settings.timing().quietHours);
+    const at = quietEnd ? quietEnd.getTime() + delayMs : now.getTime() + delayMs;
+    const schedule = this.deps.schedule ?? ((ms: number, fn: () => void) => void setTimeout(fn, ms).unref());
+    schedule(at - now.getTime(), () => {
+      wa.markRead(msg.ref).catch((err: unknown) => logger.debug({ err: err instanceof Error ? err.message : String(err) }, "could not mark as read"));
+    });
+  }
+
   // ── People added to the group ────────────────────────────────────────────
 
   async handleParticipantsAdded(event: ParticipantsAddedEvent): Promise<void> {
@@ -424,9 +471,47 @@ export class Bot {
 
   // ── Approve / reject in WhatsApp, then record it ─────────────────────────
 
+  // ── Approving and rejecting in WhatsApp ("group operations") ─────────────
+  //
+  // WhatsApp limits these: at most 3 per 10 minutes, a random 30 to 120 seconds
+  // apart. One that has to wait goes into the group_ops queue and runs later
+  // (processGroupOps, every 15 seconds); the application keeps its state until then.
+
+  /** When the next group operation may run, or undefined if now. Paused sending holds them too. */
+  groupOpWaitUntil(): Date | undefined {
+    const { repo } = this.deps;
+    const now = repo.now().getTime();
+    let times: number[] = [];
+    try {
+      times = JSON.parse(repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as number[];
+    } catch {
+      times = [];
+    }
+    const next = repo.getMeta(NEXT_GROUP_OP_KEY);
+    const until = groupOpWaitUntil(now, times, next ? new Date(next).getTime() : undefined);
+    return until === undefined ? undefined : new Date(until);
+  }
+
+  /** Remember that an operation reached WhatsApp: it counts in the 10-minute window, and the next one waits 30 to 120 s. */
+  private noteGroupOpRan(): void {
+    const { repo } = this.deps;
+    const now = repo.now().getTime();
+    let times: number[] = [];
+    try {
+      times = JSON.parse(repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as number[];
+    } catch {
+      times = [];
+    }
+    times = [...times.filter((t) => now - t < GROUP_OP_LIMIT.windowMs), now];
+    repo.setMeta(GROUP_OP_TIMES_KEY, JSON.stringify(times));
+    const gapMs = Math.round(gaussianBetween(GROUP_OP_GAP_SEC.min, GROUP_OP_GAP_SEC.max, this.random) * 1000);
+    repo.setMeta(NEXT_GROUP_OP_KEY, new Date(now + gapMs).toISOString());
+  }
+
   /**
    * Approve or reject the WhatsApp request, then move the application to `target`.
    * If WhatsApp says the request no longer exists, the application becomes CANCELLED.
+   * If the group-operation limits apply, it waits in the queue: the result says `queued`.
    */
   async decide(
     applicationId: number,
@@ -441,43 +526,121 @@ export class Bot {
       return { ok: false, cancelled: false, error: `This application is already ${app.state}.` };
     }
     if (this.inFlight.has(app.id)) return { ok: false, cancelled: false, error: "Another action on this application is still running." };
+    if (repo.pendingGroupOpFor(app.id)) {
+      return { ok: false, cancelled: false, error: "This application is already waiting in the WhatsApp queue. Nothing was changed." };
+    }
     if (!wa.isConnected()) return { ok: false, cancelled: false, error: "WhatsApp is not connected right now, so nothing was changed. Try again in a minute." };
+    return this.groupOp({
+      applicationId: app.id,
+      groupJid: app.groupJid,
+      requesterJid: app.requesterJid,
+      action: decision,
+      targetState: target,
+      actor: opts.actor,
+      eventAction: opts.action,
+      detail: opts.detail ?? null,
+      note: opts.note ?? null,
+      message: opts.message ?? null,
+      notBefore: null,
+    });
+  }
 
+  /** Run the operation now if the limits allow, else queue it. */
+  private async groupOp(op: NewGroupOp): Promise<DecisionResult> {
+    const wait = this.groupOpWaitUntil() ?? (this.deps.protection?.pausedReason() ? new Date(this.deps.repo.now().getTime() + 60_000) : undefined);
+    if (wait) return this.queueGroupOp(op, wait);
+    return this.runGroupOp(op);
+  }
+
+  private queueGroupOp(op: NewGroupOp, at: Date, existingId?: number, error?: string): DecisionResult {
+    const { repo } = this.deps;
+    if (existingId !== undefined) repo.delayGroupOp(existingId, at.toISOString(), error ?? "waiting");
+    else {
+      repo.addGroupOp({ ...op, notBefore: at.toISOString() });
+      repo.addEvent(op.applicationId, op.actor, "group_op_queued", op.action);
+    }
+    return { ok: true, app: repo.getApplication(op.applicationId)!, queued: at.toISOString() };
+  }
+
+  /** Call WhatsApp for one operation and record the outcome. */
+  private async runGroupOp(op: NewGroupOp, existingId?: number): Promise<DecisionResult> {
+    const { repo, wa } = this.deps;
+    const app = repo.getApplication(op.applicationId)!;
     this.inFlight.add(app.id);
     try {
       let result;
       try {
-        result = await wa.updateJoinRequest(app.groupJid, app.requesterJid, decision);
+        result = await wa.updateJoinRequest(op.groupJid, op.requesterJid, op.action);
       } catch (err) {
         result = { ok: false as const, gone: false, error: err instanceof Error ? err.message : String(err) };
       }
-      const fields = opts.note ? { note: opts.note } : undefined;
+      this.noteGroupOpRan();
+      const finish = (outcome: "done" | "failed" | "gone", error?: string) => {
+        if (existingId !== undefined) repo.finishGroupOp(existingId, outcome, error);
+      };
       if (result.ok) {
-        const updated = repo.transition(app.id, target, { actor: opts.actor, action: opts.action, detail: opts.detail ?? null, ...(fields ? { fields } : {}) });
+        finish("done");
+        if (!op.targetState) return { ok: true, app };
+        const fields = op.note ? { note: op.note } : undefined;
+        const updated = repo.transition(app.id, op.targetState, { actor: op.actor, action: op.eventAction, detail: op.detail, ...(fields ? { fields } : {}) });
         // A message to the applicant about the decision, if the caller passed one.
+        const target = op.targetState;
         const kind = target === "APPROVED" ? "approved" : target === "EXPIRED" ? "expired" : target === "REJECTED" ? "rejected" : undefined;
-        if (opts.message && kind) {
-          repo.enqueue({ kind, toJid: app.requesterJid, body: opts.message, applicationId: app.id });
-          repo.addEvent(app.id, opts.actor, "message_queued", `The ${kind} message was queued`);
+        if (op.message && kind) {
+          repo.enqueue({ kind, toJid: app.requesterJid, body: op.message, applicationId: app.id });
+          repo.addEvent(app.id, op.actor, "message_queued", `The ${kind} message was queued`);
         }
         return { ok: true, app: updated };
       }
       if (result.gone) {
-        repo.transition(app.id, "CANCELLED", {
-          actor: "bot",
-          action: "request_gone",
-          detail: `Tried to ${decision}, but WhatsApp says the request no longer exists (${result.error}).`,
-        });
+        finish("gone", result.error);
+        if (op.targetState && isOpen(app.state)) {
+          repo.transition(app.id, "CANCELLED", {
+            actor: "bot",
+            action: "request_gone",
+            detail: `Tried to ${op.action}, but WhatsApp says the request no longer exists (${result.error}).`,
+          });
+        }
         return { ok: false, cancelled: true, error: "WhatsApp says this request no longer exists (withdrawn, or handled inside WhatsApp). It is now marked Cancelled." };
       }
-      repo.addEvent(app.id, "bot", "whatsapp_error", `Could not ${decision} in WhatsApp: ${result.error}`);
-      return { ok: false, cancelled: false, error: `WhatsApp refused to ${decision}: ${result.error}. Nothing was changed.` };
+      // WhatsApp limiting us is a warning sign: wait out the window (10 minutes), don't retry quickly.
+      const limited = classifyGroupOpError(result.error);
+      if (limited) {
+        this.deps.protection?.onGroupOpError(limited);
+        repo.addEvent(app.id, "bot", "group_op_limited", `WhatsApp said ${limited}`);
+        return this.queueGroupOp(op, new Date(repo.now().getTime() + GROUP_OP_LIMIT.windowMs), existingId, result.error);
+      }
+      finish("failed", result.error);
+      repo.addEvent(app.id, "bot", "whatsapp_error", `Could not ${op.action} in WhatsApp: ${result.error}`);
+      return { ok: false, cancelled: false, error: `WhatsApp refused to ${op.action}: ${result.error}. Nothing was changed.` };
     } catch (err) {
       if (err instanceof TransitionError) return { ok: false, cancelled: false, error: err.message };
       throw err;
     } finally {
       this.inFlight.delete(app.id);
     }
+  }
+
+  /**
+   * Run the oldest queued operation if its time has come and the limits allow.
+   * Called every 15 seconds. Returns what happened, for tests.
+   */
+  async processGroupOps(): Promise<"idle" | "waiting" | "offline" | "paused" | "ran" | "dropped"> {
+    const { repo, wa } = this.deps;
+    const op = repo.nextGroupOp();
+    if (!op) return repo.pendingGroupOps().length ? "waiting" : "idle";
+    if (this.deps.protection?.pausedReason()) return "paused";
+    if (this.groupOpWaitUntil()) return "waiting";
+    if (!wa.isConnected()) return "offline";
+    const app = repo.getApplication(op.applicationId);
+    if (!app || (op.targetState && !TRANSITIONS[app.state].includes(op.targetState))) {
+      repo.finishGroupOp(op.id, "dropped");
+      if (app) repo.addEvent(app.id, "bot", "group_op_dropped", `${op.action}: the application is already ${app.state}`);
+      return "dropped";
+    }
+    if (this.inFlight.has(app.id)) return "waiting";
+    await this.runGroupOp(op, op.id);
+    return "ran";
   }
 
   private safeTransition(id: number, to: State, actor: Actor, action: string, detail: string): boolean {

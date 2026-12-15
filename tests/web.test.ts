@@ -372,7 +372,13 @@ describe("tabs, search and bulk approve", () => {
     const noNote = await web.request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2" });
     expect(noNote.status).toBe(400);
     const res = await web.request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2&note=Directory%20matches" });
-    expect(await res.text()).toContain("Approved 2 of 2.");
+    // WhatsApp's group-operation limit: the first is approved now, the second 30 to 120 s later.
+    const page = await res.text();
+    expect(page).toContain("Approved 1 of 2.");
+    expect(page).toContain("Waiting in the WhatsApp queue (1)");
+    expect(t.repo.getApplication(2)!.state).toBe("NEEDS_REVIEW");
+    t.advance(2 * 60_000);
+    expect(await t.bot.processGroupOps()).toBe("ran");
     expect(t.repo.listApplications().map((a) => [a.id, a.state, a.decidedBy]).sort()).toEqual([
       [1, "APPROVED", "agent"],
       [2, "APPROVED", "agent"],

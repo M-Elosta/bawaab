@@ -8,6 +8,7 @@ import { formatClock, formatLocal } from "../core/time.ts";
 import { DEADLINE_DAYS_LIMITS, deadlineDays, TIMING_LIMITS, type Timing } from "../core/timing.ts";
 import { MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
 import { layout, message, type PageContext } from "./views.ts";
+import type { ProtectionStatus } from "../protection.ts";
 
 type Html = ReturnType<typeof html>;
 
@@ -74,6 +75,44 @@ export interface StatusData {
     nextDue?: string | undefined;
   };
   daily: { todaysFajr: string; lastRun: string | undefined; nextRun: string | "due" };
+  /** Anti-ban protections (src/protection.ts), when they run. */
+  protection?: ProtectionStatus | undefined;
+  /** Approvals and rejections waiting for WhatsApp's limits. */
+  groupOps: { waiting: number; nextAt?: string | undefined };
+  notice?: string | undefined;
+  error?: string | undefined;
+}
+
+const RISK_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", critical: "Critical" };
+
+function protectionSection(ctx: PageContext, p: ProtectionStatus | undefined, groupOps: StatusData["groupOps"]): Html {
+  return html`<h2>Ban protection</h2>
+${
+  p
+    ? html`<dl class="fields">
+  <dt>Ban risk</dt><dd><strong>${RISK_LABELS[p.risk] ?? p.risk}</strong> (score ${p.score} of 100)</dd>
+  <dt>Why</dt><dd><ul>${p.reasons.map((r) => html`<li>${r}</li>`)}</ul></dd>
+  <dt>What happens</dt><dd>${p.recommendation}</dd>
+  ${p.newContactsBlockedUntil ? html`<dt>New contacts</dt><dd>New contacts blocked until ${formatLocal(p.newContactsBlockedUntil, ctx.tz)}. Replies to people who wrote still go out.</dd>` : ""}
+  ${p.reconnectHoldUntil ? html`<dt>After reconnecting</dt><dd>No intros or reminders until ${formatLocal(p.reconnectHoldUntil, ctx.tz)}.</dd>` : ""}
+</dl>
+${
+  p.pausedAt
+    ? html`<p class="warning" role="alert">Sending is paused since ${formatLocal(p.pausedAt, ctx.tz)}: messages, approvals and rejections wait.${p.risk === "critical" ? " Stop for 24 to 48 hours before reconnecting." : ""}</p>
+${
+  ctx.role === "user"
+    ? p.canResume
+      ? html`<form method="post" action="/status/resume"><button type="submit">Resume sending</button></form>`
+      : html`<p><button type="button" disabled>Resume sending</button> <small>Possible once the score is below 40. It goes down by itself over time.</small></p>`
+    : ""
+}`
+    : ""
+}`
+    : html`<p>Not running.</p>`
+}
+<dl class="fields">
+  <dt>Approvals and rejections waiting</dt><dd>${groupOps.waiting}${groupOps.nextAt ? html`, next at about ${formatLocal(groupOps.nextAt, ctx.tz)}` : ""} <small>(WhatsApp allows at most 3 per 10 minutes, 30 to 120 seconds apart)</small></dd>
+</dl>`;
 }
 
 export function statusPage(ctx: PageContext, d: StatusData): Html {
@@ -81,6 +120,7 @@ export function statusPage(ctx: PageContext, d: StatusData): Html {
     "Status",
     ctx,
     html`<h1>Status</h1>
+${message(d.notice, d.error)}
 <h2>WhatsApp</h2>
 <dl class="fields">
   <dt>State</dt><dd>${LINK_STATE_LABELS[d.link.state]} since ${formatLocal(d.link.since, ctx.tz)}</dd>
@@ -122,6 +162,8 @@ ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are scre
   ${d.outbox.warmupDay ? html`<dt>Warm-up</dt><dd>day ${d.outbox.warmupDay} of 14, today's cap ${d.outbox.maxPerDay}</dd>` : ""}
   <dt>Failed (gave up)</dt><dd>${d.outbox.failed}</dd>
 </dl>
+
+${protectionSection(ctx, d.protection, d.groupOps)}
 
 <h2>Daily job</h2>
 <dl class="fields">
@@ -476,7 +518,7 @@ export function groupSettingsPage(
   const { conf } = d;
   const jid = encodeURIComponent(conf.jid);
   // Texts below the form fields belong to the messages form through the form="" attribute (plain HTML).
-  const area = (key: "intro" | "reminder" | "received" | "alsoReceived", rows: number, outside = false) => html`<label for="${key}">${TEXT_LABELS[key]}</label>
+  const area = (key: "intro" | "intro2" | "intro3" | "reminder" | "received" | "alsoReceived", rows: number, outside = false) => html`<label for="${key}">${TEXT_LABELS[key]}</label>
   <textarea id="${key}" name="${key}" rows="${rows}" maxlength="${MAX_TEXT}" dir="auto" ${outside ? html`form="texts-form"` : html`required`}>${conf.texts[key]}</textarea>`;
   const optional = (key: "approved" | "rejected" | "expired") => html`<fieldset>
   <legend>${TEXT_LABELS[key]}</legend>
@@ -501,7 +543,10 @@ ${message(d.notice, d.error)}
 </form>
 ${formSection(conf.form, `/settings/groups/${jid}/form`)}
 <details>
-  <summary>More messages: reminder, also received, approved, rejected, expired</summary>
+  <summary>More messages: intro versions, reminder, also received, approved, rejected, expired</summary>
+  <p><small>Up to two more versions of the intro, worded differently. Each applicant gets one of the versions in use, picked at random, so not everyone receives the exact same text. Leave a version empty to not use it. Each version must contain {FORM}.</small></p>
+  ${area("intro2", 8, true)}
+  ${area("intro3", 8, true)}
   ${area("reminder", 6, true)}
   ${area("alsoReceived", 2, true)}
   ${optional("approved")}

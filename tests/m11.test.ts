@@ -211,11 +211,11 @@ describe("outbox gap", () => {
     t.repo.enqueue({ kind: "summary", toJid: "a@s.whatsapp.net", body: "1", applicationId: null });
     t.repo.enqueue({ kind: "summary", toJid: "b@s.whatsapp.net", body: "2", applicationId: null });
     t.advance(20 * 60_000); // past the warm delay (at most 20 minutes)
-    await t.outbox.step(); // nothing sent before: no wait
-    expect(t.sleeps).toEqual([]);
+    await t.outbox.step(); // nothing sent before: no gap, only "typing..." (2 s minimum)
+    expect(t.sleeps).toEqual([2_000]);
     t.advance(10_000);
-    await t.outbox.step(); // gap 0.5 between 20 and 90 = 55 s, 10 s already passed
-    expect(t.sleeps).toEqual([45_000]);
+    await t.outbox.step(); // gap 0.5 between 20 and 90 = 55 s, 10 s already passed; then typing
+    expect(t.sleeps).toEqual([2_000, 45_000, 2_000]);
   });
 });
 

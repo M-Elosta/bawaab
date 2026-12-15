@@ -14,8 +14,10 @@ import makeWASocket, {
   jidDecode,
   jidNormalizedUser,
   makeCacheableSignalKeyStore,
+  WAMessageStatus,
   normalizeMessageContent,
   useMultiFileAuthState,
+  type WAMessageKey,
   type WASocket,
 } from "baileys";
 import { mkdirSync, rmSync } from "node:fs";
@@ -127,6 +129,14 @@ export class BaileysWhatsApp implements WhatsApp {
 
   async sendText(toJid: string, text: string): Promise<void> {
     await this.requireSocket().sendMessage(toJid, { text });
+  }
+
+  async sendTyping(toJid: string, typing: boolean): Promise<void> {
+    await this.requireSocket().sendPresenceUpdate(typing ? "composing" : "paused", toJid);
+  }
+
+  async markRead(ref: unknown): Promise<void> {
+    await this.requireSocket().readMessages([ref as WAMessageKey]);
   }
 
   async listJoinRequests(groupJid: string): Promise<Person[]> {
@@ -244,6 +254,23 @@ export class BaileysWhatsApp implements WhatsApp {
           await this.safely("onConnected", () => this.opts.events?.onConnected?.());
         }
         if (update.connection === "close") this.onClose(update.lastDisconnect?.error);
+        // WhatsApp's reach-out lock (463): new contacts are blocked until a time.
+        const lock = update.reachoutTimeLock;
+        if (lock) {
+          await this.safely("onReachoutLock", () =>
+            this.opts.events?.onReachoutLock?.({ active: !!lock.isActive, endsAt: lock.timeEnforcementEnds ? new Date(lock.timeEnforcementEnds) : undefined }),
+          );
+        }
+      }
+
+      // A message we sent came back with error 463: also a reach-out lock (Baileys then asks for the end time).
+      const statusUpdates = events["messages.update"];
+      if (statusUpdates) {
+        for (const u of statusUpdates) {
+          if (u.key.fromMe && u.update.status === WAMessageStatus.ERROR && u.update.messageStubParameters?.[0] === "463") {
+            await this.safely("onReachoutLock", () => this.opts.events?.onReachoutLock?.({ active: true }));
+          }
+        }
       }
 
       const join = events["group.join-request"];
@@ -288,6 +315,7 @@ export class BaileysWhatsApp implements WhatsApp {
               fromJid: jidNormalizedUser(from),
               altJid: alt ? jidNormalizedUser(alt) : undefined,
               text,
+              ref: msg.key,
             }),
           );
         }
@@ -299,6 +327,7 @@ export class BaileysWhatsApp implements WhatsApp {
     this.connected = false;
     if (this.stopped) return;
     const statusCode = (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+    void this.safely("onDisconnected", () => this.opts.events?.onDisconnected?.(statusCode));
     const decision = decideReconnect(statusCode, this.failedAttempts);
     if (decision.action === "stop") {
       this.stopped = true;

@@ -17,6 +17,7 @@ import { openDb } from "../src/db/connection.ts";
 import { Repo } from "../src/db/queries.ts";
 import { parseConfig } from "../src/config.ts";
 import { Settings } from "../src/settings.ts";
+import { Protection } from "../src/protection.ts";
 import { createLogger } from "../src/logger.ts";
 import { DATA_DIR, ensureDataDirs } from "../src/paths.ts";
 import { randomBytes } from "node:crypto";
@@ -70,9 +71,11 @@ const config = parseConfig({
   DIRECTORY_LOOKUP_URL: directory,
 });
 const settings = new Settings(repo, config);
-const bot = new Bot({ repo, wa, config, settings, logger });
+// The anti-ban protections run too (no alerts: the demo has no alert URL), so Status shows them.
+const protection = new Protection({ repo, logger });
+const bot = new Bot({ repo, wa, config, settings, logger, protection });
 const port = Number(values.port);
-startServer(createApp({ repo, bot, wa, settings, config, logger }), "127.0.0.1", port, logger);
+startServer(createApp({ repo, bot, wa, settings, config, logger, protection }), "127.0.0.1", port, logger);
 
 console.log(`\nReview demo running at http://127.0.0.1:${port}  (fake WhatsApp, demo database ${dbPath})\n`);
 console.log("Seeded applicants and the expected outcome:");

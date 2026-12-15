@@ -96,6 +96,8 @@ function parseSettings(v: Record<string, unknown>): ImportFile {
     const opt = (x: unknown) => ({ on: !!(x as { on?: unknown })?.on, text: String((x as { text?: unknown })?.text ?? "") });
     const texts = validateTexts({
       intro: String(t.intro ?? ""),
+      intro2: String(t.intro2 ?? ""),
+      intro3: String(t.intro3 ?? ""),
       reminder: String(t.reminder ?? ""),
       received: String(t.received ?? ""),
       alsoReceived: String(t.alsoReceived ?? ""),

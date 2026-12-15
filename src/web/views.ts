@@ -339,6 +339,8 @@ export function applicationPage(
     fields: FormField[];
     edits: FieldEdit[];
     actions: DashboardAction[];
+    /** An approve or reject waiting in the WhatsApp queue, and about when it runs (ISO). */
+    queuedOp?: { action: "approve" | "reject"; at: string } | undefined;
     directory: DirectoryLink;
     warnings: string[];
     canMessage: boolean;
@@ -447,7 +449,9 @@ ${
 <section aria-labelledby="decide">
 <h2 id="decide">Decide</h2>
 ${
-  data.actions.length > 0
+  data.queuedOp
+    ? html`<p class="notice" role="status">Waiting in the WhatsApp queue: ${data.queuedOp.action === "approve" ? "approve" : "reject"} at about ${formatLocal(data.queuedOp.at, ctx.tz)}. WhatsApp allows only a few approvals and rejections at a time, so this runs automatically. Nothing else can be decided until then.</p>`
+    : data.actions.length > 0
     ? html`<form method="get" action="/applications/${app.id}/confirm">
   <label for="note">Note: what you checked${noteRequired ? " (required)" : " (optional)"}</label>
   <textarea id="note" name="note" maxlength="1000" dir="auto" ${noteRequired ? html`required` : ""}></textarea>
@@ -570,14 +574,22 @@ ${message(undefined, data.error)}
   );
 }
 
-export function bulkResultPage(ctx: PageContext, results: { id: number; ok: boolean; error?: string | undefined }[]): Html {
-  const ok = results.filter((r) => r.ok);
+export function bulkResultPage(ctx: PageContext, results: { id: number; ok: boolean; error?: string | undefined; queued?: string | undefined }[]): Html {
+  const ok = results.filter((r) => r.ok && !r.queued);
+  const queued = results.filter((r) => r.ok && r.queued);
   const failed = results.filter((r) => !r.ok);
   return layout(
     "Bulk approve",
     ctx,
     html`<h1>Bulk approve</h1>
 <p class="notice" role="status">Approved ${ok.length} of ${results.length}.</p>
+${
+  queued.length
+    ? html`<h2>Waiting in the WhatsApp queue (${queued.length})</h2>
+<p>WhatsApp allows at most 3 approvals and rejections per 10 minutes, a little apart. These will be approved automatically:</p>
+<ul>${queued.map((r) => html`<li><a href="/applications/${r.id}">Applicant #${r.id}</a>: about ${formatLocal(r.queued!, ctx.tz)}</li>`)}</ul>`
+    : ""
+}
 ${
   failed.length
     ? html`<h2>Not approved</h2><ul>${failed.map((r) => html`<li><a href="/applications/${r.id}">Applicant #${r.id}</a>: ${r.error ?? "failed"}</li>`)}</ul>`

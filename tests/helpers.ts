@@ -7,6 +7,7 @@ import { openDb } from "../src/db/connection.ts";
 import { Repo } from "../src/db/queries.ts";
 import { createLogger } from "../src/logger.ts";
 import { Settings } from "../src/settings.ts";
+import { Protection } from "../src/protection.ts";
 import { hashPassword, hashToken, LoginLimiter } from "../src/web/auth.ts";
 import { createApp } from "../src/web/server.ts";
 import type { Role } from "../src/core/states.ts";
@@ -39,8 +40,18 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
     sleeps.push(ms);
   };
   const settings = new Settings(repo, config);
-  const bot = new Bot({ repo, wa, config, settings, logger, sleep, random: () => 0.5 });
-  const outbox = new OutboxWorker({ repo, wa, config, settings, logger, sleep, random: () => 0.5 });
+  /** Anti-ban alerts, as they would go to the alert URL. */
+  const alerts: string[] = [];
+  const protection = new Protection({ repo, logger, alert: (text) => void alerts.push(text) });
+  /** Read receipts (and anything else) scheduled for later: run them with runScheduled(). */
+  const scheduled: { ms: number; fn: () => void }[] = [];
+  const schedule = (ms: number, fn: () => void) => void scheduled.push({ ms, fn });
+  const runScheduled = async () => {
+    for (const s of scheduled.splice(0)) s.fn();
+    await new Promise((r) => setImmediate(r));
+  };
+  const bot = new Bot({ repo, wa, config, settings, logger, sleep, random: () => 0.5, protection, schedule });
+  const outbox = new OutboxWorker({ repo, wa, config, settings, logger, sleep, random: () => 0.5, guard: protection });
   const advance = (ms: number) => {
     clock.now = new Date(clock.now.getTime() + ms);
   };
@@ -68,7 +79,7 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
     await bot.processQuiet();
   };
   const limiter = new LoginLimiter(() => clock.now.getTime());
-  const app = createApp({ repo, bot, wa, settings, config, logger, limiter, secureCookies: false });
+  const app = createApp({ repo, bot, wa, settings, config, logger, limiter, secureCookies: false, protection });
   /** The dashboard, signed in as `role` (or not signed in with null). Same API as app.request. */
   const web = (role: Role | null = "user") => {
     let cookie: string | undefined;
@@ -94,7 +105,7 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
       body: string;
       notBefore: string | null;
     }[]);
-  return { queued, clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush, reply, app, web, limiter };
+  return { queued, clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush, reply, app, web, limiter, protection, alerts, scheduled, runScheduled };
 }
 
 export const HOUR = 3_600_000;

@@ -96,6 +96,48 @@ export interface OutboxMessage {
   notBefore: string | null;
 }
 
+/** An approve or reject waiting for its turn in WhatsApp. */
+export interface GroupOp {
+  id: number;
+  applicationId: number;
+  groupJid: string;
+  requesterJid: string;
+  action: "approve" | "reject";
+  /** The state to move to once WhatsApp confirms; null when the application was already decided. */
+  targetState: State | null;
+  actor: Actor;
+  eventAction: string;
+  detail: string | null;
+  note: string | null;
+  message: string | null;
+  createdAt: string;
+  notBefore: string | null;
+  attempts: number;
+  lastError: string | null;
+}
+
+export type NewGroupOp = Omit<GroupOp, "id" | "createdAt" | "attempts" | "lastError">;
+
+function toGroupOp(r: Row): GroupOp {
+  return {
+    id: r.id as number,
+    applicationId: r.application_id as number,
+    groupJid: r.group_jid as string,
+    requesterJid: r.requester_jid as string,
+    action: r.action as "approve" | "reject",
+    targetState: (r.target_state as State | null) ?? null,
+    actor: r.actor as Actor,
+    eventAction: r.event_action as string,
+    detail: (r.detail as string | null) ?? null,
+    note: (r.note as string | null) ?? null,
+    message: (r.message as string | null) ?? null,
+    createdAt: r.created_at as string,
+    notBefore: (r.not_before as string | null) ?? null,
+    attempts: r.attempts as number,
+    lastError: (r.last_error as string | null) ?? null,
+  };
+}
+
 /** Fields that can be changed without a state change. */
 export type ApplicationUpdate = Partial<
   Pick<Application, "phone" | "introSentAt" | "reminderSentAt" | "repliedAt" | "name" | "andrewId" | "gradYear" | "rawReply" | "reaskCount" | "note" | "humanReason" | "quietUntil" | "reminderCount" | "answers" | "answerSources">
@@ -553,6 +595,47 @@ export class Repo {
 
   countSentSince(iso: string): number {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE sent_at >= ?").get(iso) as { n: number }).n;
+  }
+
+  // ── Group operations waiting their turn ──────────────────────────────────
+
+  addGroupOp(op: NewGroupOp): number {
+    return Number(
+      this.db
+        .prepare(
+          `INSERT INTO group_ops (application_id, group_jid, requester_jid, action, target_state, actor, event_action, detail, note, message, created_at, not_before)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(op.applicationId, op.groupJid, op.requesterJid, op.action, op.targetState, op.actor, op.eventAction, op.detail, op.note, op.message, this.nowIso(), op.notBefore)
+        .lastInsertRowid,
+    );
+  }
+
+  /** The oldest waiting operation that may run now. */
+  nextGroupOp(): GroupOp | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM group_ops WHERE done_at IS NULL AND (not_before IS NULL OR not_before <= ?) ORDER BY id LIMIT 1")
+      .get(this.nowIso()) as Row | undefined;
+    return row ? toGroupOp(row) : undefined;
+  }
+
+  /** Every operation still waiting, oldest first. */
+  pendingGroupOps(): GroupOp[] {
+    return (this.db.prepare("SELECT * FROM group_ops WHERE done_at IS NULL ORDER BY id").all() as Row[]).map(toGroupOp);
+  }
+
+  pendingGroupOpFor(applicationId: number): GroupOp | undefined {
+    const row = this.db.prepare("SELECT * FROM group_ops WHERE done_at IS NULL AND application_id = ? ORDER BY id LIMIT 1").get(applicationId) as Row | undefined;
+    return row ? toGroupOp(row) : undefined;
+  }
+
+  finishGroupOp(id: number, outcome: "done" | "failed" | "gone" | "dropped", error?: string): void {
+    this.db.prepare("UPDATE group_ops SET done_at = ?, outcome = ?, last_error = ?, attempts = attempts + 1 WHERE id = ?").run(this.nowIso(), outcome, error ?? null, id);
+  }
+
+  /** Try again later (WhatsApp limited us, or it isn't connected). */
+  delayGroupOp(id: number, notBefore: string, error: string): void {
+    this.db.prepare("UPDATE group_ops SET not_before = ?, last_error = ?, attempts = attempts + 1 WHERE id = ?").run(notBefore, error.slice(0, 500), id);
   }
 
   /** This application's messages still waiting to be sent (not given up on). */

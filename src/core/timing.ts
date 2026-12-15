@@ -88,6 +88,11 @@ export function gaussianBetween(min: number, max: number, random: () => number =
   return Math.min(max, Math.max(min, value));
 }
 
+/** A Gaussian value centred on `centre` with spread `sd`, clamped to [min, max]. */
+export function gaussianAround(centre: number, sd: number, min: number, max: number, random: () => number = Math.random): number {
+  return Math.min(max, Math.max(min, centre + sd * normalQuantile(random())));
+}
+
 /** A Gaussian random value in the range (inclusive), as a whole number. */
 export function pick(range: Range, random: () => number = Math.random): number {
   return Math.round(gaussianBetween(range.min, range.max, random));

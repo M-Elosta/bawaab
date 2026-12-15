@@ -76,3 +76,8 @@ export function nextSendTime(input: {
   const first = candidates.reduce((a, b) => (b.getTime() < a.getTime() ? b : a));
   return quietHoursEnd(first, input.tz, input.quiet) ?? first;
 }
+
+/** How long to show "typing..." before a message: about 30 ms per character, 2 to 12 seconds. */
+export function typingMs(text: string): number {
+  return Math.min(12_000, Math.max(2_000, Math.round(Array.from(text).length * 30)));
+}

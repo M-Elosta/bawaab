@@ -8,7 +8,8 @@ import { Repo } from "./db/queries.ts";
 import { createLogger } from "./logger.ts";
 import { AUTH_DIR, DB_PATH, ensureDataDirs } from "./paths.ts";
 import { DailyScheduler } from "./scheduler/daily.ts";
-import { AlertMonitor } from "./alerts.ts";
+import { AlertMonitor, postAlert } from "./alerts.ts";
+import { Protection } from "./protection.ts";
 import { Settings } from "./settings.ts";
 import { createApp, startServer } from "./web/server.ts";
 
@@ -31,6 +32,7 @@ logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "dat
 
 let bot: Bot | undefined;
 let settings: Settings | undefined;
+let protection: Protection | undefined;
 let reconciledAtStartup = false;
 
 const wa = new BaileysWhatsApp({
@@ -43,7 +45,12 @@ const wa = new BaileysWhatsApp({
     // A freshly linked number starts its warm-up (low daily cap, rising over 14 days).
     onNewLink: () => settings?.startWarmup(),
     onText: (message) => bot?.handleText(message),
+    // Anti-ban: warning signs for the ban-risk score, and WhatsApp's reach-out lock (463).
+    onDisconnected: (statusCode) => protection?.onDisconnected(statusCode),
+    onReachoutLock: (update) => protection?.onReachoutLock(update),
     async onConnected() {
+      // After every (re)connect, no cold messages for 15 minutes.
+      protection?.onConnected();
       if (!reconciledAtStartup && bot) {
         reconciledAtStartup = true;
         await bot.reconcile();
@@ -53,9 +60,18 @@ const wa = new BaileysWhatsApp({
 });
 settings = new Settings(repo, config);
 logger.info({ groups: settings.groups.enabled().map((g) => g.jid) }, "enabled groups");
-bot = new Bot({ repo, wa, config, settings, logger });
+const alertSettings = settings;
+protection = new Protection({
+  repo,
+  logger,
+  alert: async (text) => {
+    const url = alertSettings.alertUrl();
+    if (url) await postAlert(url, text);
+  },
+});
+bot = new Bot({ repo, wa, config, settings, logger, protection });
 
-const outbox = new OutboxWorker({ repo, wa, config, settings, logger });
+const outbox = new OutboxWorker({ repo, wa, config, settings, logger, guard: protection });
 void outbox.run();
 
 // Applicants whose quiet period ended move to review (checked every 15 seconds).
@@ -63,13 +79,21 @@ const quietTimer = setInterval(() => {
   bot?.processQuiet().catch((err: unknown) => logger.error({ err }, "quiet-period check failed"));
 }, 15_000);
 
+// Approvals and rejections waiting for WhatsApp's limits (checked every 15 seconds).
+const groupOpsTimer = setInterval(() => {
+  bot?.processGroupOps().catch((err: unknown) => logger.error({ err }, "group operation failed"));
+}, 15_000);
+
+// The ban-risk score goes down with time: look at it once a minute (alerts when the level changes).
+const protectionTimer = setInterval(() => protection?.evaluate(), 60_000);
+
 const alerts = new AlertMonitor({ repo, wa, settings, logger });
 alerts.start();
 
 const daily = new DailyScheduler({ repo, bot, wa, config, settings, logger });
 daily.start();
 
-const server = startServer(createApp({ repo, bot, wa, settings, config, logger }), config.HOST, config.PORT, logger);
+const server = startServer(createApp({ repo, bot, wa, settings, config, logger, protection }), config.HOST, config.PORT, logger);
 
 await wa.start();
 
@@ -78,6 +102,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     logger.info(`${signal} received, shutting down`);
     outbox.stop();
     clearInterval(quietTimer);
+    clearInterval(groupOpsTimer);
+    clearInterval(protectionTimer);
     daily.stop();
     alerts.stop();
     server.close();

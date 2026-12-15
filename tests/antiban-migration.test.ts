@@ -81,5 +81,7 @@ describe("anti-ban migrations keep existing data unchanged", () => {
       { kind: "intro", cold: 1 },
       { kind: "received", cold: 0 },
     ]);
+    // 008: a new, empty table for approvals and rejections waiting their turn.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM group_ops").get()).toEqual({ n: 0 });
   });
 });
