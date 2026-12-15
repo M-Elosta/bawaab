@@ -6,7 +6,7 @@ import { formatPairingCode } from "../bot/whatsapp.ts";
 import { FIELD_TYPE_HELP, FIELD_TYPE_LABELS, FIELD_TYPES, MAX_FIELDS, type FormField } from "../core/form.ts";
 import { formatClock, formatLocal } from "../core/time.ts";
 import { DEADLINE_DAYS_LIMITS, deadlineDays, TIMING_LIMITS, type Timing } from "../core/timing.ts";
-import { MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
+import { MAX_OPENER, MAX_OPENERS, MAX_TEXT, TEXT_LABELS, type GroupTexts } from "../core/texts.ts";
 import { layout, message, type PageContext } from "./views.ts";
 import type { ProtectionStatus } from "../protection.ts";
 
@@ -79,11 +79,39 @@ export interface StatusData {
   protection?: ProtectionStatus | undefined;
   /** Approvals and rejections waiting for WhatsApp's limits. */
   groupOps: { waiting: number; nextAt?: string | undefined };
+  /** Openers (first messages to strangers): today's count and limit, the reply rate, a pause. */
+  openers?: { sentToday: number; cap: number; replyRate: number | undefined; pausedUntil: string | undefined } | undefined;
+  /** Every waiting message: what, to whom (an applicant number, never their text), and about when (ISO). */
+  waitingList?: { kind: string; to: string; cold: boolean; at: string | undefined }[] | undefined;
   notice?: string | undefined;
   error?: string | undefined;
 }
 
 const RISK_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", critical: "Critical" };
+
+/** After a new link or a logout: sending waits for "Start sending". */
+function gateSection(ctx: PageContext, p: ProtectionStatus | undefined): Html {
+  if (!p?.gate) return html``;
+  return html`<p class="warning" role="alert"><strong>Sending paused until you press Start sending.</strong> ${
+    p.gate.reason === "new_link" ? "A phone was linked" : "WhatsApp logged the bot out"
+  } at ${formatLocal(p.gate.since, ctx.tz)}. Nothing goes out (messages, approvals, rejections) until then. Check the waiting messages below first.</p>
+${
+  ctx.role === "user"
+    ? html`<form method="post" action="/status/start"><button type="submit">Start sending</button> <small>Nothing goes out for 15 minutes after you press it; then messages go out slowly, one by one.</small></form>`
+    : ""
+}`;
+}
+
+function waitingSection(ctx: PageContext, list: StatusData["waitingList"]): Html {
+  if (!list || list.length === 0) return html``;
+  return html`<div class="scroll"><table>
+  <caption>Waiting messages (${list.length}): about when each would go out</caption>
+  <thead><tr><th scope="col">Message</th><th scope="col">To</th><th scope="col">Kind</th><th scope="col">About when</th></tr></thead>
+  <tbody>${list.map(
+    (m) => html`<tr><td>${m.kind}</td><td>${m.to}</td><td>${m.cold ? "cold (hasn't written to the bot)" : "warm (a reply)"}</td><td>${m.at ? formatLocal(m.at, ctx.tz) : "not scheduled"}</td></tr>`,
+  )}</tbody>
+</table></div>`;
+}
 
 function protectionSection(ctx: PageContext, p: ProtectionStatus | undefined, groupOps: StatusData["groupOps"]): Html {
   return html`<h2>Ban protection</h2>
@@ -94,7 +122,7 @@ ${
   <dt>Why</dt><dd><ul>${p.reasons.map((r) => html`<li>${r}</li>`)}</ul></dd>
   <dt>What happens</dt><dd>${p.recommendation}</dd>
   ${p.newContactsBlockedUntil ? html`<dt>New contacts</dt><dd>New contacts blocked until ${formatLocal(p.newContactsBlockedUntil, ctx.tz)}. Replies to people who wrote still go out.</dd>` : ""}
-  ${p.reconnectHoldUntil ? html`<dt>After reconnecting</dt><dd>No intros or reminders until ${formatLocal(p.reconnectHoldUntil, ctx.tz)}.</dd>` : ""}
+  ${p.reconnectHoldUntil ? html`<dt>After connecting</dt><dd>Nothing goes out until ${formatLocal(p.reconnectHoldUntil, ctx.tz)}, replies included.</dd>` : ""}
 </dl>
 ${
   p.pausedAt
@@ -154,6 +182,7 @@ ${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}`;
 ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are screened</a></p>` : ""}
 
 <h2>Outbox</h2>
+${gateSection(ctx, d.protection)}
 <dl class="fields">
   ${d.outbox.quietUntil ? html`<dt>Quiet hours</dt><dd>Quiet hours until ${formatClock(d.outbox.quietUntil, ctx.tz)}</dd>` : ""}
   <dt>Messages waiting</dt><dd>${d.outbox.waiting}</dd>
@@ -162,6 +191,19 @@ ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are scre
   ${d.outbox.warmupDay ? html`<dt>Warm-up</dt><dd>day ${d.outbox.warmupDay} of 14, today's cap ${d.outbox.maxPerDay}</dd>` : ""}
   <dt>Failed (gave up)</dt><dd>${d.outbox.failed}</dd>
 </dl>
+${waitingSection(ctx, d.waitingList)}
+${
+  d.openers
+    ? html`<h3>Openers (first messages to people who haven't written)</h3>
+<dl class="fields">
+  <dt>Today</dt><dd>${d.openers.sentToday} of ${d.openers.cap} <small>(extra ones wait for tomorrow)</small></dd>
+  <dt>Reply rate</dt><dd>${
+    d.openers.replyRate === undefined ? "not enough openers yet (needs 10 that had a day to get a reply)" : `${Math.round(d.openers.replyRate * 100)}% of the last 10 got a reply`
+  }</dd>
+  ${d.openers.pausedUntil ? html`<dt>Paused</dt><dd>Openers paused until ${formatLocal(d.openers.pausedUntil, ctx.tz)}: fewer than 30% of the last 10 got a reply. Replies still go out.</dd>` : ""}
+</dl>`
+    : ""
+}
 
 ${protectionSection(ctx, d.protection, d.groupOps)}
 
@@ -399,7 +441,9 @@ export function formatMinutes(total: number): string {
   return m === 0 ? part(h, "hour") : `${part(h, "hour")} ${part(m, "minute")}`;
 }
 
-function rangeInputs(key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin", label: string, r: { min: number; max: number }): Html {
+function rangeInputs(
+  key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin" | "releaseColdMin" | "openerDelayMin" | "morningMin" | "readDelaySec" | "groupOpGapSec",
+  label: string, r: { min: number; max: number }): Html {
   const lim = TIMING_LIMITS[key];
   return html`<fieldset>
   <legend>${label}</legend>
@@ -435,12 +479,25 @@ export function timingPage(
 <form method="post" action="/settings/timing">
   <p class="sentence">Close requests after ${numberInput("replyDeadlineDays", days, DEADLINE_DAYS_LIMITS, "Days before a request with no reply is closed")} days with no reply</p>
   ${t.replyDeadlineHours !== days * 24 ? html`<p><small>Now ${t.replyDeadlineHours} hours. Saving sets it to whole days.</small></p>` : ""}
-  <p class="sentence">Send ${numberInput("reminderCount", t.reminderCount, TIMING_LIMITS.reminderCount, "Number of reminders")} reminder(s)</p>
+  <p><small>No reminders: someone who hasn't written gets one short opener, never a second message.</small></p>
   <p class="sentence">Send at most ${numberInput("maxPerDay", t.maxPerDay, TIMING_LIMITS.maxPerDay, "Most messages sent a day")} messages a day</p>
   <details>
     <summary>Show advanced settings ${d.advancedChanged ? html`<span class="tag">Advanced settings: changed</span>` : ""}</summary>
     <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
-    ${rangeInputs("introDelaySec", "Delay before the intro (seconds)", t.introDelaySec)}
+    ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
+    <p><small>Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</small></p>
+    ${rangeInputs("morningMin", "Opener that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
+    <p><small>Now ${formatMinutes(t.morningMin.min)} to ${formatMinutes(t.morningMin.max)} after the quiet hours end.</small></p>
+    <fieldset>
+      <legend>Openers a day (new contacts)</legend>
+      <label for="openersPerDayNew">For a newly linked number</label>
+      <input id="openersPerDayNew" name="openersPerDayNew" type="number" min="${TIMING_LIMITS.openersPerDayNew.min}" max="${TIMING_LIMITS.openersPerDayNew.max}" value="${t.openersPerDayNew}" required>
+      <label for="newNumberDays">A number counts as new for (days after linking)</label>
+      <input id="newNumberDays" name="newNumberDays" type="number" min="${TIMING_LIMITS.newNumberDays.min}" max="${TIMING_LIMITS.newNumberDays.max}" value="${t.newNumberDays}" required>
+      <label for="openersPerDay">After that</label>
+      <input id="openersPerDay" name="openersPerDay" type="number" min="${TIMING_LIMITS.openersPerDay.min}" max="${TIMING_LIMITS.openersPerDay.max}" value="${t.openersPerDay}" required>
+      <p><small>Extra ones wait for the next day. If fewer than 30% of the last 10 openers get a reply, openers pause for 24 hours.</small></p>
+    </fieldset>
     ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
     ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
     <p><small>Every delay is picked on a bell curve: most picks land near the middle of the range, never outside it.</small></p>
@@ -455,9 +512,11 @@ export function timingPage(
     ${rangeInputs("coldGapMin", "Gap between cold messages: intros and reminders, to people who haven't written to the bot (minutes)", t.coldGapMin)}
     <p><small>Now ${formatMinutes(t.coldGapMin.min)} to ${formatMinutes(t.coldGapMin.max)}.</small></p>
     ${rangeInputs("warmDelayMin", "Delay before a warm message: replies to someone who wrote to the bot, like \"received\" and your messages from the dashboard (minutes)", t.warmDelayMin)}
-    <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones.</small></p>
-    <label for="reminderAfterHours">Hours before the first reminder (each next reminder comes the same time later)</label>
-    <input id="reminderAfterHours" name="reminderAfterHours" type="number" min="${TIMING_LIMITS.reminderAfterHours.min}" max="${TIMING_LIMITS.reminderAfterHours.max}" value="${t.reminderAfterHours}" required>
+    <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones, and never closer than this to each other.</small></p>
+    ${rangeInputs("releaseColdMin", "When sending starts again after any pause (quiet hours, Start sending, a hold or lock ending): the first cold message goes this many minutes later (minutes)", t.releaseColdMin)}
+    <p><small>Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together.</small></p>
+    ${rangeInputs("readDelaySec", "Mark an applicant's message as read after (seconds)", t.readDelaySec)}
+    ${rangeInputs("groupOpGapSec", "Between two approvals or rejections in WhatsApp (seconds; at most 3 per 10 minutes)", t.groupOpGapSec)}
     <fieldset>
       <legend>Warm-up for a new number</legend>
       <p>${d.warmup.day ? `Warming up: day ${d.warmup.day} of 14, today's cap is ${d.warmup.cap} messages.` : "Not warming up now."}</p>
@@ -511,6 +570,8 @@ export function groupSettingsPage(
     conf: { jid: string; enabled: boolean; name: string; form: FormField[]; texts: GroupTexts };
     /** What {DEADLINE} becomes now, like "3 days". */
     deadline: string;
+    /** "To join: send a join request, then message +974… (https://wa.me/…)", or undefined if not linked. */
+    joinText?: string | undefined;
     notice?: string | undefined;
     error?: string | undefined;
   },
@@ -539,8 +600,18 @@ ${message(d.notice, d.error)}
   <input id="name" name="name" required maxlength="100" value="${conf.name}" dir="auto">
   ${area("intro", 12)}
   ${area("received", 2)}
+  <label for="openers">Openers: one per line, up to ${MAX_OPENERS}</label>
+  <textarea id="openers" name="openers" rows="5" maxlength="${MAX_OPENERS * (MAX_OPENER + 1)}" dir="auto" required>${conf.texts.openers.join("\n")}</textarea>
+  <p><small>When someone asks to join and hasn't written to the bot, it sends one of these, picked at random (never the same one twice in a row). No form: the intro with the form goes only after they reply. Keep them short. {GROUP_NAME} works here too.</small></p>
   <p><button type="submit">Save messages</button> <small>Saves the messages under "More messages" too.</small></p>
 </form>
+<h2>Text for the group link and description</h2>
+${
+  d.joinText
+    ? html`<label for="join-text">Post this with the group link and in the group description, so people write to the bot first (select it, then copy)</label>
+<textarea id="join-text" readonly rows="3" dir="auto">${d.joinText}</textarea>`
+    : html`<p>Link WhatsApp first: this needs the bot's number.</p>`
+}
 ${formSection(conf.form, `/settings/groups/${jid}/form`)}
 <details>
   <summary>More messages: intro versions, reminder, also received, approved, rejected, expired</summary>

@@ -8,10 +8,28 @@ import { ReconnectHold } from "./antiban/reconnect.ts";
 import { TimelockGuard, type TimelockState } from "./antiban/timelock.ts";
 import type { GroupOpErrorCode } from "./antiban/group-ops.ts";
 import type { SendGuard } from "./bot/outbox.ts";
+import { MIN_REPLY_RATE, OPENER_PAUSE_MS, openersPerDay, REPLY_SAMPLE, replyRate } from "./antiban/new-contacts.ts";
+import { localDate, nextDate, startOfLocalDay } from "./core/time.ts";
+import type { Timing } from "./core/timing.ts";
 import type { Repo } from "./db/queries.ts";
 import type { Logger } from "./logger.ts";
 
 const STATE_KEY = "antiban_state";
+/** When a phone was last freshly linked (fewer openers a day for a while). */
+export const NEW_LINK_KEY = "new_link_at";
+const OPENER_PAUSE_KEY = "openers_paused_until";
+const OPENER_PAUSE_SAMPLE_KEY = "openers_paused_for";
+
+export interface OpenerStatus {
+  sentToday: number;
+  cap: number;
+  /** Share of the last 10 openers that got a reply, or undefined until there are 10. */
+  replyRate: number | undefined;
+  /** Openers paused for too few replies until then (ISO). */
+  pausedUntil: string | undefined;
+  /** Openers wait until then: the pause, or tomorrow when today's limit is reached. */
+  blockedUntil: Date | undefined;
+}
 
 interface Saved {
   health?: HealthState;
@@ -19,17 +37,23 @@ interface Saved {
   holdUntil?: number | undefined;
   /** Set when sending was paused automatically; only "Resume sending" clears it. */
   paused?: { at: number; risk: BanRiskLevel } | undefined;
+  /** After a new link or a logout, sending waits until someone presses "Start sending". */
+  gate?: { at: number; reason: GateReason } | undefined;
   lastRisk?: BanRiskLevel;
 }
 
+export type GateReason = "new_link" | "logged_out";
+
 export interface ProtectionStatus extends HealthStatus {
+  /** Sending waits for "Start sending" since this time (ISO), after a new link or a logout. */
+  gate?: { since: string; reason: GateReason } | undefined;
   /** When sending was paused (ISO), if it is. */
   pausedAt?: string | undefined;
   /** Resume works only below this score. */
   canResume: boolean;
   /** WhatsApp blocks new contacts until this time (ISO), cold messages wait until 10 minutes after. */
   newContactsBlockedUntil?: string | undefined;
-  /** Cold messages wait until this time after a reconnect (ISO). */
+  /** Nothing goes out until this time, after a connect or restart (ISO). */
   reconnectHoldUntil?: string | undefined;
 }
 
@@ -43,6 +67,7 @@ export class Protection implements SendGuard {
   private readonly timelock: TimelockGuard;
   private readonly hold: ReconnectHold;
   private paused: Saved["paused"];
+  private gate: Saved["gate"];
   private lastRisk: BanRiskLevel;
 
   constructor(deps: { repo: Repo; logger: Logger; alert?: (text: string) => Promise<void> | void }) {
@@ -60,6 +85,7 @@ export class Protection implements SendGuard {
     this.timelock = new TimelockGuard(now, saved.timelock);
     this.hold = new ReconnectHold(now, saved.holdUntil);
     this.paused = saved.paused;
+    this.gate = saved.gate;
     this.lastRisk = saved.lastRisk ?? "low";
   }
 
@@ -69,6 +95,7 @@ export class Protection implements SendGuard {
       timelock: this.timelock.getState(),
       holdUntil: this.hold.getHoldUntil(),
       paused: this.paused,
+      gate: this.gate,
       lastRisk: this.lastRisk,
     };
     this.repo.setMeta(STATE_KEY, JSON.stringify(saved));
@@ -120,14 +147,102 @@ export class Protection implements SendGuard {
 
   onDisconnected(statusCode: number | undefined): void {
     this.health.recordDisconnect(statusCode);
+    // Logged out by WhatsApp: when it is linked again, sending waits for "Start sending".
+    if (statusCode === 401) this.closeGate("logged_out");
     this.evaluate();
   }
 
-  /** Every time the connection opens: cold messages wait 15 minutes. */
+  /** Every time the connection opens: nothing goes out for 15 minutes, replies included. */
   onConnected(): void {
     this.health.recordReconnect();
     this.hold.onReconnect();
     this.save();
+  }
+
+  /** The program just started: nothing goes out for 15 minutes. */
+  onStart(): void {
+    this.hold.onReconnect();
+    this.save();
+  }
+
+  /** A phone was freshly linked (QR scan): sending waits for "Start sending", and fewer openers a day for a while. */
+  onNewLink(): void {
+    this.repo.setMeta(NEW_LINK_KEY, this.repo.now().toISOString());
+    this.closeGate("new_link");
+  }
+
+  // ── Openers (first messages to strangers) ──
+
+  /**
+   * Today's opener count, limit and reply rate. Fewer than 30% of the last 10
+   * openers got a reply: openers pause for 24 hours (with an alert).
+   */
+  openerStatus(timing: Timing, tz: string): OpenerStatus {
+    const now = this.repo.now().getTime();
+    const newLink = this.repo.getMeta(NEW_LINK_KEY) ?? this.repo.getMeta("warmup_started_at");
+    const cap = openersPerDay(now, newLink ? new Date(newLink).getTime() : undefined, timing);
+    const dayStart = startOfLocalDay(localDate(new Date(now), tz), tz);
+    const sentToday = this.repo.countOpenersSentSince(dayStart.toISOString());
+    const rate = replyRate(
+      this.repo.sentOpeners().map((o) => ({ sentAt: new Date(o.sentAt).getTime(), repliedAt: o.repliedAt ? new Date(o.repliedAt).getTime() : null })),
+      now,
+    );
+    let pausedUntil = this.repo.getMeta(OPENER_PAUSE_KEY);
+    if (pausedUntil && new Date(pausedUntil).getTime() <= now) pausedUntil = undefined;
+    const lastPauseRate = this.repo.getMeta(OPENER_PAUSE_SAMPLE_KEY);
+    const sample = this.repo.sentOpeners(1)[0]?.sentAt;
+    // Pause once per sample: after a pause, wait for a newer opener before judging again.
+    if (rate !== undefined && rate < MIN_REPLY_RATE && !pausedUntil && lastPauseRate !== sample) {
+      pausedUntil = new Date(now + OPENER_PAUSE_MS).toISOString();
+      this.repo.setMeta(OPENER_PAUSE_KEY, pausedUntil);
+      if (sample) this.repo.setMeta(OPENER_PAUSE_SAMPLE_KEY, sample);
+      this.logger.warn({ rate }, "openers paused: too few replies");
+      this.send(
+        `Bawwab: openers paused for 24 hours. Only ${Math.round(rate * 100)}% of the last ${REPLY_SAMPLE} people who got an opener replied (at least ${Math.round(MIN_REPLY_RATE * 100)}% is needed). Replies still go out.`,
+      );
+    }
+    const capReached = sentToday >= cap;
+    const nextDay = startOfLocalDay(nextDate(localDate(new Date(now), tz)), tz);
+    const blocked = [pausedUntil ? new Date(pausedUntil) : undefined, capReached ? nextDay : undefined].filter((d): d is Date => !!d);
+    return {
+      sentToday,
+      cap,
+      replyRate: rate,
+      pausedUntil,
+      blockedUntil: blocked.length ? new Date(Math.max(...blocked.map((d) => d.getTime()))) : undefined,
+    };
+  }
+
+  /** Openers wait until then (today's limit reached, or paused for too few replies), or undefined. */
+  openersBlockedUntil(timing: Timing, tz: string): Date | undefined {
+    return this.openerStatus(timing, tz).blockedUntil;
+  }
+
+  private closeGate(reason: GateReason): void {
+    if (this.gate) return;
+    this.gate = { at: this.repo.now().getTime(), reason };
+    this.logger.warn({ reason }, "sending waits for Start sending");
+    this.send(
+      reason === "new_link"
+        ? "Bawwab: a phone was linked. Sending is paused until you press Start sending on the Status page."
+        : "Bawwab: WhatsApp logged the bot out. After linking again, sending stays paused until you press Start sending on the Status page.",
+    );
+    this.save();
+  }
+
+  /**
+   * "Start sending" (user only): opens the gate; nothing goes out for 15 more
+   * minutes. A ban-risk pause from before (the logout itself scores high) is
+   * cleared too, if the score is now below 40, so one button is enough.
+   */
+  startSending(): void {
+    if (!this.gate) return;
+    this.gate = undefined;
+    if (this.paused && this.health.getStatus().score < RESUME_BELOW) this.paused = undefined;
+    this.hold.onReconnect();
+    this.save();
+    this.logger.info("sending started from the dashboard");
+    this.send("Bawwab: sending started from the dashboard. Nothing goes out for 15 minutes, then messages go out slowly, one by one.");
   }
 
   onSendFailed(error: string): void {
@@ -166,6 +281,7 @@ export class Protection implements SendGuard {
   // ── What the outbox and the group-operation queue ask ──
 
   pausedReason(): string | undefined {
+    if (this.gate) return "Sending paused until you press Start sending.";
     if (!this.paused) return undefined;
     return `Sending was paused at ${this.when(this.paused.at)} because the ban risk was ${this.paused.risk}.`;
   }
@@ -175,17 +291,25 @@ export class Protection implements SendGuard {
     return this.health.getStatus().risk === "medium" ? 2 : 1;
   }
 
+  /** Cold messages wait for the reach-out lock (plus 10 minutes). */
   coldBlockedUntil(): Date | undefined {
-    const times = [this.timelock.coldBlockedUntil(), this.hold.coldBlockedUntil()].filter((t): t is number => t !== undefined);
-    return times.length ? new Date(Math.max(...times)) : undefined;
+    const t = this.timelock.coldBlockedUntil();
+    return t === undefined ? undefined : new Date(t);
+  }
+
+  /** Every message waits for the 15 minutes after a connect, restart or "Start sending". */
+  allBlockedUntil(): Date | undefined {
+    const t = this.hold.blockedUntil();
+    return t === undefined ? undefined : new Date(t);
   }
 
   status(): ProtectionStatus {
     const s = this.health.getStatus();
     const lock = this.timelock.coldBlockedUntil();
-    const hold = this.hold.coldBlockedUntil();
+    const hold = this.hold.blockedUntil();
     return {
       ...s,
+      gate: this.gate ? { since: this.when(this.gate.at), reason: this.gate.reason } : undefined,
       pausedAt: this.paused ? this.when(this.paused.at) : undefined,
       canResume: s.score < RESUME_BELOW,
       newContactsBlockedUntil: lock ? this.when(lock) : undefined,

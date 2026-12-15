@@ -4,8 +4,9 @@ import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Bot } from "../bot/handlers.ts";
 import QRCode from "qrcode";
-import { MAX_SEND_ATTEMPTS, nextDueAt, sentTodayCount } from "../bot/outbox.ts";
-import { quietHoursEnd } from "../core/sending.ts";
+import { MAX_SEND_ATTEMPTS, NEXT_COLD_KEY, NEXT_WARM_KEY, nextDueAt, sentTodayCount } from "../bot/outbox.ts";
+import { projectSends, quietHoursEnd } from "../core/sending.ts";
+import { kindLabel } from "../core/history.ts";
 import { phoneFromPnJid, type GroupInfo, type WhatsApp } from "../bot/whatsapp.ts";
 import { maskPhone, type Config } from "../config.ts";
 import { normalizePhone } from "../core/blacklist.ts";
@@ -43,7 +44,7 @@ import { randomBytes } from "node:crypto";
 import { WIPED } from "../db/queries.ts";
 import { normalizeEditedAnswer, primaryValues, validateFormFields } from "../core/form.ts";
 import { advancedTimingChanged, validateTiming } from "../core/timing.ts";
-import { formatDeadline, parseStoredTexts, validateTexts } from "../core/texts.ts";
+import { formatDeadline, joinText, parseOpeners, parseStoredTexts, validateTexts } from "../core/texts.ts";
 import { cannotSwitchOn, filterGroups, groupLabels } from "../core/grouplist.ts";
 import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
@@ -622,10 +623,51 @@ export function createApp(deps: WebDeps): Hono<Env> {
           nextRun: next === "due" ? "due" : formatLocal(next.toISOString(), config.TZ),
         },
         protection: deps.protection?.status(),
+        waitingList: waitingList(now, timing),
+        openers: deps.protection?.openerStatus(timing, config.TZ),
         groupOps: { waiting: ops.length, nextAt: nextOp },
-        ...(done === "resumed" ? { notice: "Sending resumed." } : {}),
+        ...(done === "resumed" ? { notice: "Sending resumed." } : done === "started" ? { notice: "Sending started. Nothing goes out for 15 minutes; then messages go out slowly, one by one." } : {}),
       }),
     );
+  });
+
+  /** Every waiting message with about when it would go out (Status). Applicants by number only. */
+  const waitingList = (now: Date, timing: ReturnType<typeof settings.timing>) => {
+    const list = repo.listUnsent(MAX_SEND_ATTEMPTS);
+    if (list.length === 0) return [];
+    const p = deps.protection;
+    const hold = p?.allBlockedUntil();
+    const gated = !!p?.status().gate;
+    // With the gate closed, assume "Start sending" is pressed now: then 15 minutes of hold.
+    const startAt = gated ? new Date(now.getTime() + 15 * 60_000) : hold && hold > now ? hold : now;
+    const quietEnd = quietHoursEnd(startAt, config.TZ, timing.quietHours);
+    const mid = (r: { min: number; max: number }) => (r.min + r.max) / 2;
+    const meta = (k: string) => (repo.getMeta(k) ? new Date(repo.getMeta(k)!) : undefined);
+    const times = projectSends({
+      tz: config.TZ,
+      quiet: timing.quietHours,
+      messages: list.map((m) => ({ id: m.id, cold: m.cold, due: new Date(m.notBefore ?? m.createdAt) })),
+      startAt: quietEnd ?? startAt,
+      afterPause: gated || !!p?.pausedReason() || (!!hold && hold > now) || !!quietEnd || !!repo.getMeta("outbox_blocked"),
+      nextWarmAt: meta(NEXT_WARM_KEY),
+      nextColdAt: latest(meta(NEXT_COLD_KEY), p?.coldBlockedUntil()),
+      warmGapMin: mid(timing.warmDelayMin),
+      coldGapMin: mid(timing.coldGapMin),
+      firstColdMin: mid(timing.releaseColdMin),
+    });
+    return list.map((m) => ({
+      kind: kindLabel(m.kind),
+      to: m.applicationId !== null ? `Applicant #${m.applicationId}` : m.kind === "summary" || m.kind === "alert" ? "you (the admin)" : "someone",
+      cold: m.cold,
+      at: p?.pausedReason() && !gated ? undefined : times.get(m.id)?.toISOString(),
+    }));
+  };
+
+  // "Start sending" after a new link or a logout (user only).
+  app.post("/status/start", userOnly, (c) => {
+    deps.protection?.startSending();
+    repo.addEvent(null, "user", "sending_started", "Sending started from the Status page");
+    return c.redirect("/status?done=started", 303);
   });
 
   // "Resume sending" after an automatic pause (user only). Works only below a score of 40.
@@ -768,7 +810,14 @@ export function createApp(deps: WebDeps): Hono<Env> {
       form: settings.groups.formFor(jid),
       texts: parseStoredTexts(null),
     };
-    return { row, label: row.label, conf, deadline: formatDeadline(settings.timing().replyDeadlineHours) };
+    const botPhone = wa.ownJids().map((j) => phoneFromPnJid(j)).find((p) => !!p);
+    return {
+      row,
+      label: row.label,
+      conf,
+      deadline: formatDeadline(settings.timing().replyDeadlineHours),
+      joinText: botPhone ? joinText(botPhone, conf.name) : undefined,
+    };
   };
 
   app.get("/settings/groups/:jid", async (c) => {
@@ -789,6 +838,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       intro: t("intro"),
       intro2: t("intro2"),
       intro3: t("intro3"),
+      openers: typeof b.openers === "string" ? parseOpeners(str(b.openers, 4000)) : undefined,
       reminder: t("reminder"),
       received: t("received"),
       alsoReceived: t("alsoReceived"),
@@ -1045,6 +1095,11 @@ export function createApp(deps: WebDeps): Hono<Env> {
     if (result.ok) return { ok: true, queued: result.queued };
     return { ok: false, error: result.error, status: result.cancelled ? 409 : 502 };
   }
+}
+
+function latest(...ds: (Date | undefined)[]): Date | undefined {
+  const valid = ds.filter((d): d is Date => !!d);
+  return valid.length ? valid.reduce((a, b) => (b > a ? b : a)) : undefined;
 }
 
 export function startServer(app: Hono<Env>, host: string, port: number, logger: Logger): ServerType {

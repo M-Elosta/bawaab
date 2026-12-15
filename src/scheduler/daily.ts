@@ -5,7 +5,7 @@ import { MAX_SEND_ATTEMPTS } from "../bot/outbox.ts";
 import { phoneToJid, type WhatsApp } from "../bot/whatsapp.ts";
 import type { Config } from "../config.ts";
 import type { BotSettings } from "../settings.ts";
-import { isExpired, isReminderDue } from "../core/deadlines.ts";
+import { isExpired, isFormUnanswered } from "../core/deadlines.ts";
 import { addDays, addHours, formatLocal, localDate } from "../core/time.ts";
 import type { Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
@@ -55,35 +55,31 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
     }
   }
 
-  // 3. Reminders, only for enabled groups (each in its group's words).
-  //    One private chat: if the same person has an earlier application still waiting, its reminder covers this one.
-  let reminders = 0;
+  // 3. No reminders: nobody who hasn't written gets a second message. (Kept in the
+  //    result for the summary, always 0.)
+  const reminders = 0;
   const timing = deps.settings.timing();
   const enabled = (jid: string) => deps.settings.groups.isEnabled(jid);
-  for (const app of repo.listApplications("WAITING_REPLY")) {
-    if (!enabled(app.groupJid)) continue;
-    if (!isReminderDue(app, now, timing.reminderAfterHours, timing.reminderCount) || repo.hasUnsent(app.id, "reminder")) continue;
-    const earlier = repo.findOpenApplications([app.requesterJid]).some((a) => a.id < app.id && a.state === "WAITING_REPLY");
-    if (earlier) continue;
-    repo.enqueue({ kind: "reminder", toJid: app.requesterJid, body: bot.groupText(app.groupJid, (t) => t.reminder), applicationId: app.id });
-    repo.addEvent(app.id, "bot", "reminder_queued", "Reminder queued");
-    reminders++;
-  }
 
-  // 4. Expire: no reply by the deadline -> reject in WhatsApp, state EXPIRED, and the
-  //    group's "expired" message if it's on. Only for enabled groups.
+  // 4. The deadline. Never wrote: reject in WhatsApp, state EXPIRED, no message
+  //    (through the group-operation queue). Wrote, but never answered the intro with
+  //    the form: a person decides (Needs review). Only for enabled groups.
   let expired = 0;
   for (const app of repo.listApplications("WAITING_REPLY")) {
     if (!enabled(app.groupJid)) continue;
     const deadline = timing.replyDeadlineHours;
-    if (!isExpired(app, now, deadline)) continue;
-    const result = await bot.decide(app.id, "reject", "EXPIRED", {
-      actor: "bot",
-      action: "expired",
-      detail: `No reply within ${deadline} hours of the intro`,
-      message: bot.decisionMessage(app, "expired") ?? null,
-    });
-    if (result.ok) expired++;
+    if (isExpired(app, now, deadline)) {
+      const result = await bot.decide(app.id, "reject", "EXPIRED", {
+        actor: "bot",
+        action: "expired",
+        detail: `No reply within ${deadline} hours of the first message. Rejected without a message.`,
+        message: null,
+      });
+      if (result.ok) expired++;
+      continue;
+    }
+    const lastIn = repo.listMessages(app.id).filter((m) => m.direction === "in").at(-1)?.at;
+    if (isFormUnanswered(app, lastIn, now, deadline)) await bot.formUnanswered(app);
   }
 
   // 5. Retention: wipe personal fields of old closed applications.

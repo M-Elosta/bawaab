@@ -5,27 +5,26 @@ const LID = "111111111111111@lid";
 const PN = "97411111111@s.whatsapp.net";
 
 describe("join requests", () => {
-  it("creates a WAITING_REPLY application and queues the intro", async () => {
+  it("creates a WAITING_REPLY application and queues a short opener (no form)", async () => {
     const t = setup();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
     const [app] = t.repo.listApplications();
-    expect(app).toMatchObject({ state: "WAITING_REPLY", requesterJid: LID, phone: "97411111111", introSentAt: null });
-    expect(t.queued()[0]).toMatchObject({ kind: "intro", toJid: LID });
+    expect(app).toMatchObject({ state: "WAITING_REPLY", requesterJid: LID, phone: "97411111111", introSentAt: null, openerSentAt: null });
+    expect(t.queued()[0]).toMatchObject({ kind: "opener", toJid: LID });
     expect(t.queued()[0]?.body).toContain("Test Group");
-    expect(t.queued()[0]?.body).toContain("Name:\nAndrew ID (the part before @andrew.cmu.edu):\nGraduation year:");
+    expect(t.queued()[0]?.body).not.toContain("Andrew ID");
   });
 
-  it("sends the intro after the random delay and records intro_sent_at", async () => {
-    const t = setup({ env: { SEND_DELAY_MIN_SEC: "20", SEND_DELAY_MAX_SEC: "90" } });
+  it("sends the opener after its delay and records opener_sent_at", async () => {
+    const t = setup();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
-    // random() = 0.5 -> halfway between 20 s and 90 s = 55 s.
-    expect(t.queued()[0]?.notBefore).toBe("2026-12-10T09:00:55.000Z");
+    const due = t.queued()[0]!.notBefore!;
     expect(await t.outbox.step()).toBe("waiting"); // queued, not due yet
-    t.advance(55_000);
+    t.setNow(due);
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent).toHaveLength(1);
     expect(t.wa.sent[0]?.to).toBe(LID);
-    expect(t.repo.listApplications()[0]?.introSentAt).toBe("2026-12-10T09:00:55.000Z");
+    expect(t.repo.listApplications()[0]).toMatchObject({ openerSentAt: due, introSentAt: null });
   });
 
   it("resolves the phone number from the LID when WhatsApp knows it", async () => {
@@ -74,11 +73,12 @@ describe("join requests", () => {
     expect(t.repo.listApplications()[0]).toMatchObject({ state: "CANCELLED", decidedBy: "whatsapp" });
   });
 
-  it("does not send the intro if the application closed before it went out", async () => {
+  it("does not send the opener if the application closed before it went out", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "revoked" });
-    t.advance(60_000); // past the intro's random delay
+    t.advance(60_000); // past the opener's delay
     expect(await t.outbox.step()).toBe("skipped");
     expect(t.wa.sent).toHaveLength(0);
   });
@@ -121,7 +121,7 @@ describe("reconcile", () => {
     const result = await t.bot.reconcile();
     expect(result).toEqual({ created: 1, cancelled: 0, approved: 0 });
     expect(t.repo.listApplications()[0]).toMatchObject({ state: "WAITING_REPLY", phone: "97411111111" });
-    expect(t.queued()[0]?.kind).toBe("intro");
+    expect(t.queued()[0]?.kind).toBe("opener");
   });
 
   it("closes open applications whose request is gone", async () => {

@@ -39,14 +39,19 @@ const KIND_LABELS: Record<string, string> = {
   message: "Message",
   alert: "Alert",
   summary: "Summary",
+  opener: "Opener",
+  form: "Intro with the form",
+  nudge: "Reply asking for a join request",
 };
 
-function kindLabel(kind: string): string {
+export function kindLabel(kind: string): string {
   return KIND_LABELS[kind] ?? "Message";
 }
 
 const QUEUED_KIND: Record<string, string> = {
   intro_queued: "intro",
+  opener_queued: "opener",
+  form_queued: "form",
   reminder_queued: "reminder",
   also_received_queued: "also_received",
   reask_queued: "reask",
@@ -143,6 +148,12 @@ export function describeEvent(e: HistoryEvent): HistoryLine | undefined {
       return line(`Added to the blacklist by ${by(e.actor)}`, /^phone /.test(e.detail ?? "") ? "phone number" : /andrew/i.test(e.detail ?? "") ? "Andrew ID" : undefined);
     case "whatsapp_error":
       return line("WhatsApp error", detail);
+    case "opener_cancelled":
+      return line("Opener cancelled: they wrote first");
+    case "waits_with_sibling":
+      return line("No message: the same person's other application covers it", detail);
+    case "message_cancelled":
+      return line(`${kindLabel(e.detail ?? "message")} cancelled: the bot restarted, and it would have gone to someone who hasn't written yet`);
     case "whatsapp_rejected":
       return line("Rejected in WhatsApp");
     case "whatsapp_reject_failed":

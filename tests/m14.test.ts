@@ -115,7 +115,7 @@ describe("alerts", () => {
     const run = async (jid: string) => {
       await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: jid, action: "created" });
       await t.flush();
-      await t.reply("Name: Ahmed Ali", jid);
+      await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027", jid);
     };
     await run("1@lid");
     expect(t.queued().some((m) => m.kind === "alert")).toBe(false);

@@ -46,7 +46,8 @@ async function withWaitingApplication(start: string) {
   const t = setup({ start });
   // These tests run the daily job around Fajr (about 05:00 in Qatar), inside the quiet
   // hours. They test the job's timing, not sending, so the quiet hours are off here.
-  t.settings.setTiming({ ...t.settings.timing(), quietHours: { start: "00:00", end: "00:00" } });
+  // The opener goes right away here (no delay), so the application starts with its first message sent.
+  t.settings.setTiming({ ...t.settings.timing(), quietHours: { start: "00:00", end: "00:00" }, openerDelayMin: { min: 0, max: 0 } });
   t.wa.pending.push({ jid: LID });
   await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
   await t.flush(); // intro sent "now"
@@ -101,35 +102,32 @@ describe("reminder and expiry timing", () => {
   // Intro sent 2026-12-10 18:00 Qatar (15:00 UTC). Fajr runs at ~04:48 Qatar each day.
   const INTRO = "2026-12-10T15:00:00.000Z";
 
-  it("no reminder at the first Fajr (under 24h), reminder at the next one, expiry after 72h", async () => {
+  it("no reminders; 72h after the opener with no reply: rejected in WhatsApp without a message", async () => {
     const { t, app } = await withWaitingApplication(INTRO);
+    expect(app().openerSentAt).not.toBeNull();
 
-    t.setNow("2026-12-11T02:00:00.000Z"); // 11h after intro
-    let r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
-    expect(r.reminders).toBe(0);
-
-    t.setNow("2026-12-12T02:00:00.000Z"); // 35h after intro
-    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
-    expect(r.reminders).toBe(1);
-    await t.flush();
-    expect(app().reminderSentAt).toBe("2026-12-12T02:00:00.000Z");
-    expect(t.wa.sent.some((m) => m.text.startsWith("Assalamu alaikum, a quick reminder"))).toBe(true);
-
-    t.setNow("2026-12-13T02:00:00.000Z"); // 59h: no second reminder, not expired yet
-    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
-    expect(r).toMatchObject({ reminders: 0, expired: 0 });
-    expect(app().state).toBe("WAITING_REPLY");
+    for (const day of ["2026-12-11", "2026-12-12", "2026-12-13"]) {
+      t.setNow(`${day}T02:00:00.000Z`);
+      const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+      expect(r, day).toMatchObject({ reminders: 0, expired: 0 });
+      await t.flush();
+      expect(app().state).toBe("WAITING_REPLY");
+    }
+    // Only the opener ever went to them (and the daily summaries to the admin).
+    expect(t.wa.sent.filter((m) => m.to === LID)).toHaveLength(1);
 
     t.setNow("2026-12-14T02:00:00.000Z"); // 83h: expired
-    r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.expired).toBe(1);
     expect(app()).toMatchObject({ state: "EXPIRED", decidedBy: "bot" });
     expect(t.wa.updates.at(-1)).toMatchObject({ requesterJid: LID, action: "reject" });
+    await t.flush();
+    expect(t.wa.sent.filter((m) => m.to === LID)).toHaveLength(1); // no "expired" message
   });
 
   it("expires at exactly 72h, not before", async () => {
     const { t, app } = await withWaitingApplication(INTRO);
-    const sent = new Date(app().introSentAt!).getTime(); // the intro went out after its random delay
+    const sent = new Date(app().openerSentAt!).getTime(); // the opener went out after its random delay
     t.setNow(new Date(sent + 72 * HOUR - 60_000).toISOString());
     await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("WAITING_REPLY");

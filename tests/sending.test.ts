@@ -92,24 +92,27 @@ describe("the outbox follows the sending rules", () => {
     expect(await t.outbox.step()).toBe("quiet");
     expect(t.wa.sent).toEqual([]);
     expect(t.outbox.nextDueAt()).toEqual(qatar("2026-12-11", "08:00"));
+    t.setNow(qatar("2026-12-11", "08:00").toISOString());
+    // The quiet hours just ended: nothing goes out together. The first reply 3 to 20 minutes later.
+    expect(await t.outbox.step()).toBe("waiting");
     await t.flush();
     expect(t.wa.sent.map((m) => m.text)).toEqual(["a", "b"]);
-    expect(t.clock.now.getTime()).toBeGreaterThanOrEqual(qatar("2026-12-11", "08:00").getTime());
-    // The second one kept the normal gap (55 s at random 0.5) after the first.
-    expect(t.sleeps).toContain(55_000);
+    const sentAt = t.repo.db.prepare("SELECT sent_at FROM outbox ORDER BY id").all() as { sent_at: string }[];
+    expect(sentAt.map((r) => r.sent_at)).toEqual([qatar("2026-12-11", "08:12").toISOString(), qatar("2026-12-11", "08:24").toISOString()]);
   });
 
-  it("keeps a long gap between cold messages: 10 minutes to 3 hours", async () => {
+  it("keeps a long gap between cold messages: 1 to 3 hours", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     for (const lid of ["1@lid", "2@lid"]) await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: lid, action: "created" });
-    t.advance(2 * 60_000); // past the intro delay
+    t.advance(2 * 60_000); // past the opener delay
     expect(await t.outbox.step()).toBe("sent");
     const firstAt = t.clock.now.getTime();
-    // random 0.5: the middle of 10 to 180 minutes = 95 minutes.
-    expect(t.repo.getMeta(NEXT_COLD_KEY)).toBe(new Date(firstAt + 95 * 60_000).toISOString());
+    // random 0.5: the middle of 60 to 180 minutes = 120 minutes.
+    expect(t.repo.getMeta(NEXT_COLD_KEY)).toBe(new Date(firstAt + 120 * 60_000).toISOString());
     expect(await t.outbox.step()).toBe("waiting");
-    expect(t.outbox.nextDueAt()?.getTime()).toBe(firstAt + 95 * 60_000);
-    t.advance(94 * 60_000);
+    expect(t.outbox.nextDueAt()?.getTime()).toBe(firstAt + 120 * 60_000);
+    t.advance(119 * 60_000);
     expect(await t.outbox.step()).toBe("waiting");
     t.advance(60_000);
     expect(await t.outbox.step()).toBe("sent");
@@ -118,6 +121,7 @@ describe("the outbox follows the sending rules", () => {
 
   it("warm messages wait 3 to 20 minutes and go before cold ones", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     t.repo.enqueue({ kind: "message", toJid: "2@lid", body: "hello from the dashboard", applicationId: null });
     expect(await t.outbox.step()).toBe("waiting");
@@ -138,21 +142,21 @@ describe("the outbox follows the sending rules", () => {
     t.repo.enqueue({ kind: "rejected", toJid: "1@lid", body: "no", applicationId: id });
     t.repo.addMessage(id, "in", "hi");
     t.repo.enqueue({ kind: "approved", toJid: "1@lid", body: "yes", applicationId: id });
-    const rows = t.repo.db.prepare("SELECT kind, cold FROM outbox ORDER BY id").all();
+    const rows = t.repo.db.prepare("SELECT COALESCE(purpose, kind) AS kind, cold FROM outbox ORDER BY id").all();
     expect(rows).toEqual([
-      { kind: "intro", cold: 1 },
+      { kind: "opener", cold: 1 },
       { kind: "rejected", cold: 1 },
       { kind: "approved", cold: 0 },
     ]);
   });
 
-  it("the reply deadline counts from when the intro was actually sent", async () => {
+  it("the reply deadline counts from when the first message (the opener) was actually sent", async () => {
     const t = setup({ start: qatar("2026-12-10", "23:30").toISOString() });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     const queuedAt = t.clock.now.getTime();
     await t.flush(); // waits for the quiet hours to end
     const app = t.repo.listApplications()[0]!;
-    const sentAt = new Date(app.introSentAt!).getTime();
+    const sentAt = new Date(app.openerSentAt!).getTime();
     expect(sentAt).toBeGreaterThanOrEqual(qatar("2026-12-11", "08:00").getTime());
     expect(isExpired(app, new Date(queuedAt + 72 * HOUR), 72)).toBe(false);
     expect(isExpired(app, new Date(sentAt + 72 * HOUR - 1), 72)).toBe(false);
@@ -166,16 +170,17 @@ describe("Timing and Status pages", () => {
     const page = await (await t.web().request("/settings/timing")).text();
     expect(page).toContain('name="quietStart" type="time" value="23:00"');
     expect(page).toContain('name="quietEnd" type="time" value="08:00"');
-    expect(page).toContain('name="coldGapMin_min" type="number" min="1" max="1440" value="10"');
-    expect(page).toContain("Now 10 minutes to 3 hours.");
+    expect(page).toContain('name="coldGapMin_min" type="number" min="60" max="1440" value="60"');
+    expect(page).toContain("Now 1 hour to 3 hours.");
     expect(page).toContain("Now 3 minutes to 20 minutes.");
+    expect(page).toContain('name="releaseColdMin_min" type="number" min="0" max="1440" value="0"');
     const base = {
       replyDeadlineDays: "3", reminderCount: "1", maxPerDay: "60", introDelaySec_min: "20", introDelaySec_max: "90", quietMin_min: "2", quietMin_max: "4",
-      gapSec_min: "20", gapSec_max: "90", reminderAfterHours: "24", warmup_enabled: "1", coldGapMin_min: "15", coldGapMin_max: "120", warmDelayMin_min: "2", warmDelayMin_max: "10",
+      gapSec_min: "20", gapSec_max: "90", reminderAfterHours: "24", warmup_enabled: "1", coldGapMin_min: "90", coldGapMin_max: "150", warmDelayMin_min: "2", warmDelayMin_max: "10",
     };
     const ok = await t.web().request("/settings/timing", { method: "POST", headers: SAME, body: new URLSearchParams({ ...base, quietStart: "22:30", quietEnd: "07:00" }).toString() });
     expect(ok.status).toBe(303);
-    expect(t.settings.timing()).toMatchObject({ quietHours: { start: "22:30", end: "07:00" }, coldGapMin: { min: 15, max: 120 }, warmDelayMin: { min: 2, max: 10 } });
+    expect(t.settings.timing()).toMatchObject({ quietHours: { start: "22:30", end: "07:00" }, coldGapMin: { min: 90, max: 150 }, warmDelayMin: { min: 2, max: 10 } });
     const bad = await t.web().request("/settings/timing", { method: "POST", headers: SAME, body: new URLSearchParams({ ...base, quietStart: "25:00", quietEnd: "07:00" }).toString() });
     expect(bad.status).toBe(400);
     expect(await bad.text()).toContain("Quiet hours: use times like 23:00 and 08:00.");
@@ -183,7 +188,7 @@ describe("Timing and Status pages", () => {
 
   it("older saved timing and exports without the new settings get the defaults", () => {
     const r = validateTiming({ introDelaySec_min: "20", introDelaySec_max: "90", quietMin_min: "2", quietMin_max: "4", gapSec_min: "20", gapSec_max: "90", reminderAfterHours: "24", reminderCount: "1", replyDeadlineHours: "72", maxPerDay: "60" });
-    expect(r.ok && r.timing).toMatchObject({ quietHours: QUIET, coldGapMin: { min: 10, max: 180 }, warmDelayMin: { min: 3, max: 20 } });
+    expect(r.ok && r.timing).toMatchObject({ quietHours: QUIET, coldGapMin: { min: 60, max: 180 }, warmDelayMin: { min: 3, max: 20 }, releaseColdMin: { min: 0, max: 180 } });
   });
 
   it("Status says when the quiet hours end and when the next message is due", async () => {

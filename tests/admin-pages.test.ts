@@ -231,7 +231,11 @@ describe("/settings: groups", () => {
     expect(form.status).toBe(303);
     expect(t.settings.groups.formFor(GROUP)).toEqual([{ id: "your_name", label: "Your name", type: "text" }]);
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
-    expect(t.queued()[0]?.body).toBe("Hi, joining The Test Group?\nYour name:");
+    // First a short opener; once they write, the group's intro with its form.
+    expect(t.queued()[0]?.kind).toBe("opener");
+    expect(t.queued()[0]?.body).toContain("The Test Group");
+    await t.bot.handleText({ fromJid: LID, text: "hi" });
+    expect(t.queued().find((m) => m.kind === "form")?.body).toBe("Hi, joining The Test Group?\nYour name:");
   });
 
   it("escapes group names from WhatsApp", async () => {
@@ -264,17 +268,21 @@ describe("several groups", () => {
     const t = await twoGroups();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: "2@lid", action: "created" });
-    const bodies = t.queued().map((m) => m.body);
-    expect(bodies[0]).toContain("joining Test Group");
-    expect(bodies[1]).toContain("joining New Group");
+    // Openers, then the intro with the form once they write: each in its own group's words.
+    expect(t.queued().map((m) => m.body).join("|")).toMatch(/Test Group.*\|.*New Group/);
+    await t.bot.handleText({ fromJid: "1@lid", text: "hi" });
+    await t.bot.handleText({ fromJid: "2@lid", text: "hi" });
+    const forms = t.queued().filter((m) => m.kind === "form").map((m) => m.body);
+    expect(forms[0]).toContain("joining Test Group");
+    expect(forms[1]).toContain("joining New Group");
   });
 
   it("one person, two groups: one form, an 'also received' note, and one reply counts for both", async () => {
     const t = await twoGroups();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await t.bot.handleJoinRequest({ groupJid: NEW_GROUP, requesterJid: LID, action: "created" });
-    expect(t.queued().map((m) => m.kind)).toEqual(["intro", "also_received"]);
-    expect(t.queued()[1]?.body).toBe("We've also received your request to join New Group.");
+    // One opener for the person (one private chat); the second request waits with it.
+    expect(t.queued().map((m) => m.kind)).toEqual(["opener"]);
     await t.flush();
     await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027");
     const apps = t.repo.listApplications();

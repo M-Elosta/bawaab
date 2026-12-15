@@ -27,9 +27,9 @@ Every request becomes an *application* that is always in exactly one state:
 flowchart TD
     REQ([Someone asks to join]) --> BL{On the blacklist?}
     BL -- yes --> REJ[REJECTED<br/>no message sent]
-    BL -- no --> WAIT[WAITING_REPLY<br/>bot sends the intro]
-    WAIT -- they reply, then go quiet --> REV[NEEDS_REVIEW]
-    WAIT -- no reply by the deadline --> EXP[EXPIRED<br/>rejected, optional message]
+    BL -- no --> WAIT[WAITING_REPLY<br/>they write first, or the bot sends a short opener;<br/>the form only after they reply]
+    WAIT -- they answer, then go quiet --> REV[NEEDS_REVIEW]
+    WAIT -- never replied by the deadline --> EXP[EXPIRED<br/>rejected, no message]
     WAIT -- blacklisted Andrew ID --> REJ
     REV -- approve --> APP[APPROVED<br/>added to the group]
     REV -- reject --> REJ
@@ -44,12 +44,13 @@ flowchart TD
 **One applicant, start to finish:**
 
 1. Test Student taps "Request to join" on the group's invite link.
-2. A minute or so later (a random delay), the bot sends them a private message with the group's form: one line per field to fill in.
-3. They reply, in as many messages and in whatever format they like. Every message is saved to the application's conversation. Once they've been quiet for a few minutes, the bot reads the fields from what they wrote, sends "Thank you, we received your details", and the application moves to **Needs review**.
-4. The reviewer opens Applicant #1 on the dashboard, sees the checks (no warnings), opens the CMU directory, finds a current student with a matching name and class year, and presses **Approve**, then **Confirm**.
-5. Bawwab approves the request in WhatsApp and Test Student is added to the group. WhatsApp tells them itself; the bot sends a welcome message only if you switch that on.
+2. The group's description says to message the bot after asking to join, so Test Student writes "Assalamu alaikum, I requested to join". If they don't write, the bot sends one short opener instead, 30 minutes to 3 hours later (in the morning if that would be at night): "Assalamu alaikum, saw your request to join Example Group".
+3. Once they have written, the bot replies with the group's intro and form: one line per field to fill in.
+4. They answer, in as many messages and in whatever format they like. Every message is saved to the application's conversation. Once they've been quiet for a few minutes, the bot reads the fields from what they wrote, sends "Thank you, we received your details", and the application moves to **Needs review**.
+5. The reviewer opens Applicant #1 on the dashboard, sees the checks (no warnings), opens the CMU directory, finds a current student with a matching name and class year, and presses **Approve**, then **Confirm**.
+6. Bawwab approves the request in WhatsApp and Test Student is added to the group. WhatsApp tells them itself; the bot sends a welcome message only if you switch that on.
 
-Each morning after Fajr (the dawn prayer, calculated for your location) the bot catches up on requests it missed while offline, sends reminders to people who haven't replied, expires those past the deadline, deletes old personal data, and sends the owner a one-line summary on WhatsApp.
+Each morning after Fajr (the dawn prayer, calculated for your location) the bot catches up on requests it missed while offline, closes requests past the deadline (people who never replied are rejected without a message; there are no reminders), deletes old personal data, and sends the owner a one-line summary on WhatsApp (after the quiet hours).
 
 ## Screenshots
 
@@ -93,7 +94,13 @@ All screenshots use made-up data from the built-in demo (`npm run review-demo`).
 ![Confirmation message](docs/images/whatsapp-received.png)
 -->
 
-The intro, sent once when the request arrives:
+If they haven't written to the bot by the time it's due, one short opener (one of the group's openers, picked at random, never the same twice in a row):
+
+```
+Assalamu alaikum, saw your request to join Example Group
+```
+
+The intro, sent only once they have written:
 
 ```
 Assalamu alaikum,
@@ -118,7 +125,7 @@ Thank you, we received your details. We'll review your request soon.
 
 ## Features
 
-- **Screening:** a private intro for every join request, reminders, and automatic expiry. Several groups at once, each switched on or off, with its own name, form fields and message texts (intro, reminder, received, approved, rejected, expired).
+- **Screening:** the applicant writes first (or gets one short opener), then the intro with the form, and automatic closing at the deadline. Several groups at once, each switched on or off, with its own name, openers, form fields and message texts.
 - **Freeform replies:** no exact format and no re-asks. Each form field has a type (Name, Text, Andrew ID, Graduation year) that says how its value is checked. The whole conversation is saved and shown; fields that follow the form fill in by themselves (case, spacing, dashes, Arabic-Indic digits, two-digit years, `@andrew.cmu.edu`). Reviewers can fix any field, and every edit is recorded.
 - **Review page:** facts, checks (a reused Andrew ID, a number that applied before, a near blacklist match), the conversation, the fields, the decision, and a history in plain words. Tabs, search and bulk approve.
 - **Two logins:** the user (owner or admins) and an AI agent. The server enforces what each may do.
@@ -158,21 +165,25 @@ Read this before you deploy.
 
 ## Protection against bans
 
-Bawwab sends few, slow, human-looking messages, watches for WhatsApp's warning signs, and stops by itself when they appear. Everything below has a default; the timings are on **Settings > Timing** (under **Show advanced settings**).
+Bawwab writes to as few strangers as possible, slowly and in a human way, watches for WhatsApp's warning signs, and stops by itself when they appear. Nothing ever goes out in a burst. Everything below has a default; the timings are on **Settings > Timing** (under **Show advanced settings**).
 
-- **Quiet hours:** no messages of any kind between 23:00 and 08:00. Messages due at night go out after 08:00, spread out with the normal gaps.
-- **Cold and warm messages:** intros and reminders go to people who haven't written to the bot yet ("cold"): 10 minutes to 3 hours apart. Replies to someone who wrote ("received", your messages from the dashboard) are "warm": they wait 3 to 20 minutes and go first.
+- **The applicant first:** after a join request, the bot waits for them to write. The group page has a ready line for the group link and description ("To join: send a join request, then message +974... (wa.me link)"), so most people write first. Someone who writes without a join request gets one reply, once, asking them to send it; a request from them within 7 days counts as a reply.
+- **One short opener as backup:** if they haven't written 30 minutes to 3 hours after the request, one short opener, never the form and never a second message. A request at night gets its opener between 08:00 and 11:00. Long messages (the intro with the form) only go to people who replied. People who never reply are rejected at the deadline without a message.
+- **Openers a day:** at most 3 a day for the first 14 days after a phone is linked, then 5. Extra ones wait for the next day. If fewer than 30% of the last 10 openers got a reply, openers pause for 24 hours (with an alert).
+- **Quiet hours:** no messages of any kind between 23:00 and 08:00.
+- **No bursts, ever:** cold messages (openers) are 1 to 3 hours apart; replies 3 to 20 minutes apart. Whenever sending starts again (after the quiet hours, a pause, a lock, the hold after a restart, or Start sending), the first cold message goes at a random time in the next 3 hours, and nothing that waited goes out together. A message that has waited over an hour gets a fresh delay.
+- **After linking or a logout:** sending stays paused until you press **Start sending** on the Status page, which lists every waiting message and about when it would go. At every start, intros and reminders still queued from before are cancelled (the history says so) and those applicants move into this flow.
+- **After every connect or restart:** nothing goes out for 15 minutes, replies included.
 - **Bell-curve timing:** every random delay is picked on a bell curve, so most land near the middle of their range, like a person's.
 - **Typing and reading:** before each message the bot shows "typing..." for about as long as a person would take to type it, and it marks an applicant's message as read after about 30 seconds, never instantly (and not at night).
 - **Intro versions:** each group can have up to 3 versions of the intro; each applicant gets one at random.
 - **Ban-risk score:** disconnects, "forbidden" (403) and "logged out" (401) errors, failed sends and WhatsApp's limits add up to a score from 0 to 100 that goes down again over time. At **medium** every gap doubles. At **high** all sending, approvals and rejections pause and you get an alert; **Resume sending** on the Status page works once the score is below 40. At **critical** the alert says to stop for 24 to 48 hours before reconnecting.
-- **Reach-out lock (463):** when WhatsApp blocks messages to new contacts, intros and reminders wait until 10 minutes after the lock ends; replies to people who wrote still go out.
-- **After a reconnect:** no intros or reminders for 15 minutes.
+- **Reach-out lock (463):** when WhatsApp blocks messages to new contacts, openers wait until 10 minutes after the lock ends; replies to people who wrote still go out.
 - **Approvals and rejections:** at most 3 per 10 minutes, 30 to 120 seconds apart. Extra ones wait in a queue (shown on Status and on the applicant's page) and run by themselves.
 
-Alerts for these (risk level changes, pause, resume, the 463 lock) go to the alert URL from **Settings > Alerts**. The score, its reasons, the lock and the queue are on the **Status** page.
+Alerts for these (risk level changes, pause, resume, the 463 lock, the opener pause, a new link) go to the alert URL from **Settings > Alerts**. The score, its reasons, the lock, today's openers, the reply rate and the queues are on the **Status** page.
 
-The ban-risk score, the reach-out lock, the reconnect hold and the approval limits are rewritten from [baileys-antiban](https://github.com/kobie3717/baileys-antiban) by Kobus Wentzel (MIT License). Only those parts are used, and the package itself is not installed. See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+The ban-risk score, the reach-out lock, the reconnect hold, the approval limits and the new-contact limits are rewritten from [baileys-antiban](https://github.com/kobie3717/baileys-antiban) by Kobus Wentzel (MIT License). Only those parts are used, and the package itself is not installed. See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
 ## Quick start
 
@@ -254,17 +265,17 @@ The second command prints your dashboard address, like `https://your-server.your
 
 Sign in with the user password. Go to **Status > Manage the WhatsApp link**. On the bot's phone, open **WhatsApp > Settings > Linked devices > Link a device** and scan the QR code on the page. The page refreshes itself and shows "Connected" once it worked. If the dashboard is open on the same phone that has to scan, use **Link with a phone number instead** (with the Baileys version Bawwab uses this may not work; the QR always does). The QR also appears in the logs.
 
-A new link starts a 14-day warm-up: the daily message cap begins at 20 and rises to the normal cap.
+After a new link, sending stays paused: check the waiting messages on the **Status** page and press **Start sending**. A new link also starts a 14-day warm-up: the daily message cap begins at 20 and rises to the normal cap, and at most 3 openers a day go to people who haven't written.
 
 ### 7. Choose the groups to screen
 
 Go to **Settings > Groups**. Screened groups are listed first; find the others with the search box (tick "Only groups where the bot is admin" to narrow it down). Groups with no name show "(no name)" and the last 4 characters of their ID. Switch on each group to screen; all others are ignored. "Switch on" only works once the bot is an admin and "Approve new participants" is on; otherwise the page says what's missing.
 
-**Edit messages and form** sets, per group, the name used in messages, the intro and "received" messages, and the form fields, with the other messages under **More messages**. **Settings > Timing** sets when requests close, how many reminders to send and the daily message cap; the rest is under **Show advanced settings**. The **Status** page warns you if anything about a group is wrong.
+**Edit messages and form** sets, per group, the name used in messages, the intro and "received" messages, the openers and the form fields, with the other messages under **More messages**. It also has the line to post with the group link and in the group description. **Settings > Timing** sets when requests close and the daily message cap; the rest is under **Show advanced settings**. The **Status** page warns you if anything about a group is wrong.
 
 ### 8. Try it
 
-Ask to join a group from a second phone. A minute or so later the intro arrives. Reply, wait a few minutes, and the application shows up under **Needs review**.
+Ask to join a group from a second phone, then message the bot ("Assalamu alaikum, I requested to join"). A few minutes later the intro with the form arrives. Answer, wait a few minutes, and the application shows up under **Needs review**. (Without your message, a short opener comes 30 minutes to 3 hours later.)
 
 ### Behind Caddy
 

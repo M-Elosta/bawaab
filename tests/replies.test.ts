@@ -14,6 +14,15 @@ async function waiting(t = setup()) {
   return { t, app: t.repo.listApplications()[0]! };
 }
 
+/** They wrote once ("hi") and the intro with the form went out: now any answer counts. */
+async function inFormPhase(t = setup()) {
+  const r = await waiting(t);
+  await t.bot.handleText({ fromJid: LID, text: "hi" });
+  await t.flush(); // the intro with the form, as a reply
+  t.wa.sent = [];
+  return r;
+}
+
 describe("freeform replies", () => {
   it("waits for a quiet period after the first message, then moves to review and says 'received'", async () => {
     const { t, app } = await waiting();
@@ -31,7 +40,7 @@ describe("freeform replies", () => {
   });
 
   it("restarts the quiet period with each new message", async () => {
-    const { t, app } = await waiting();
+    const { t, app } = await inFormPhase();
     await t.bot.handleText({ fromJid: LID, text: "one sec" });
     t.advance(2 * MIN);
     await t.bot.handleText({ fromJid: LID, text: "on a call" });
@@ -53,8 +62,8 @@ describe("freeform replies", () => {
     expect(thread[0]).toMatchObject({ direction: "out" }); // the intro
   });
 
-  it("a reply without the form still moves to review, with empty fields, and never re-asks", async () => {
-    const { t, app } = await waiting();
+  it("an answer to the form without the labels still moves to review, with empty fields, and never re-asks", async () => {
+    const { t, app } = await inFormPhase();
     await t.reply("Hi, I'm Ahmed, a junior in CS");
     expect(t.repo.getApplication(app.id)).toMatchObject({ state: "NEEDS_REVIEW", name: null, andrewId: null, gradYear: null, answers: {} });
     await t.flush();
@@ -62,18 +71,18 @@ describe("freeform replies", () => {
   });
 
   it("later answers in the conversation replace earlier ones", async () => {
-    const { t, app } = await waiting();
+    const { t, app } = await inFormPhase();
     await t.bot.handleText({ fromJid: LID, text: "Andrew ID: wrongid" });
     await t.reply("sorry, typo\nAndrew ID: aali");
     expect(t.repo.getApplication(app.id)?.andrewId).toBe("aali");
   });
 
   it("keeps saving messages after review and fills only empty fields", async () => {
-    const { t, app } = await waiting();
+    const { t, app } = await inFormPhase();
     await t.reply("Name: Ahmed Ali");
     await t.bot.handleText({ fromJid: LID, text: "Name: Someone Else\nAndrew ID: aali\nGraduation year: 2027" });
     expect(t.repo.getApplication(app.id)).toMatchObject({ state: "NEEDS_REVIEW", name: "Ahmed Ali", andrewId: "aali", gradYear: 2027 });
-    expect(t.repo.listMessages(app.id).filter((m) => m.direction === "in")).toHaveLength(2);
+    expect(t.repo.listMessages(app.id).filter((m) => m.direction === "in")).toHaveLength(3); // "hi", then two answers
     expect(t.repo.listEvents(app.id).at(-1)).toMatchObject({ action: "fields_filled" });
     expect(t.repo.listEvents(app.id).at(-1)?.detail).not.toContain("aali");
   });

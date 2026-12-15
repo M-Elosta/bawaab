@@ -11,6 +11,8 @@ Rewritten (not installed, not copied as a whole) in these files:
   src/antiban/timelock.ts    based on src/timelockGuard.ts
   src/antiban/reconnect.ts   based on the idea of src/reconnectThrottle.ts
   src/antiban/group-ops.ts   based on src/groupOperationGuard.ts
+  src/antiban/new-contacts.ts  based on src/contactGraph.ts and the
+                             TopologyThrottler in src/topologyThrottler.ts
 
 Changes: the clock is passed in instead of read, there are no timers, the
 state can be saved and loaded, and none of the code makes network calls,

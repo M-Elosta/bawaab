@@ -9,6 +9,7 @@ import { TimelockGuard } from "../src/antiban/timelock.ts";
 import { typingMs } from "../src/core/sending.ts";
 import { DEFAULT_TEXTS, pickIntro, validateTexts } from "../src/core/texts.ts";
 import { Protection } from "../src/protection.ts";
+import { NEXT_WARM_KEY } from "../src/bot/outbox.ts";
 import { GROUP, setup } from "./helpers.ts";
 
 const MIN = 60_000;
@@ -85,11 +86,9 @@ describe("protection: levels and their actions", () => {
     t.protection.onReachoutLock({ active: true, endsAt: new Date(t.clock.now.getTime() + MIN) }); // +25: medium
     expect(t.protection.status().risk).toBe("medium");
     expect(t.protection.gapMultiplier()).toBe(2);
-    await t.outbox.step();
-    t.advance(10_000);
-    await t.outbox.step();
-    // Gap 55 s doubled = 110 s, 10 s already passed.
-    expect(t.sleeps).toContain(100_000);
+    expect(await t.outbox.step()).toBe("sent");
+    // The next reply waits the warm gap (12 minutes at random 0.5), doubled: 24 minutes.
+    expect(t.repo.getMeta(NEXT_WARM_KEY)).toBe(new Date(t.clock.now.getTime() + 24 * MIN).toISOString());
   });
 
   it("high pauses all sending and alerts; Resume works only below 40", async () => {
@@ -107,6 +106,9 @@ describe("protection: levels and their actions", () => {
     expect(await t.outbox.step()).toBe("paused");
     expect(t.protection.resume()).toEqual({ ok: true });
     expect(t.alerts.at(-1)).toContain("sending resumed");
+    // After a pause, what waited goes out slowly: the first reply 3 to 20 minutes later.
+    expect(await t.outbox.step()).toBe("waiting");
+    t.advance(12 * MIN);
     expect(await t.outbox.step()).toBe("sent");
   });
 
@@ -158,6 +160,7 @@ describe("protection: levels and their actions", () => {
 describe("reach-out lock (463)", () => {
   it("pauses cold messages only; replies still go; resumes 10 minutes after the lock ends", async () => {
     const t = setup();
+  t.settings.setTiming({ ...t.settings.timing(), openerDelayMin: { min: 1, max: 1 } }); // the opener a minute after the request
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     t.repo.enqueue({ kind: "message", toJid: "2@lid", body: "a reply", applicationId: null });
     const endsAt = new Date(t.clock.now.getTime() + 30 * MIN);
@@ -171,6 +174,10 @@ describe("reach-out lock (463)", () => {
     const status = await (await t.web().request("/status")).text();
     expect(status).toContain("New contacts blocked until 2026-12-10 12:40");
     t.setNow(new Date(endsAt.getTime() + 10 * MIN).toISOString());
+    // The lock is over: the first cold message goes at a random time in the next 3 hours (90 minutes at random 0.5).
+    expect(await t.outbox.step()).toBe("waiting");
+    expect(t.outbox.nextDueAt()?.getTime()).toBe(endsAt.getTime() + 10 * MIN + 90 * MIN);
+    t.advance(90 * MIN);
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent[1]?.to).toBe("1@lid");
   });
@@ -191,17 +198,21 @@ describe("reach-out lock (463)", () => {
 });
 
 describe("after a reconnect", () => {
-  it("no cold messages for 15 minutes; replies follow their normal delay", async () => {
+  it("nothing goes out for 15 minutes, replies included; then slowly", async () => {
     const t = setup();
     t.protection.onConnected();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     t.repo.enqueue({ kind: "message", toJid: "2@lid", body: "a reply", applicationId: null });
-    await t.outbox.step(); // schedules the warm delay
+    expect(await t.outbox.step()).toBe("held");
     t.advance(14 * MIN);
-    expect(await t.outbox.step()).toBe("sent");
-    expect(await t.outbox.step()).toBe("waiting");
+    expect(await t.outbox.step()).toBe("held");
     t.advance(MIN);
+    // The hold is over: the reply 3 to 20 minutes later (12 at random 0.5), the intro within 3 hours.
+    expect(await t.outbox.step()).toBe("waiting");
+    t.advance(12 * MIN);
     expect(await t.outbox.step()).toBe("sent");
+    expect(t.wa.sent.map((m) => m.to)).toEqual(["2@lid"]);
+    await t.flush();
     expect(t.wa.sent.map((m) => m.to)).toEqual(["2@lid", "1@lid"]);
   });
 });
@@ -258,7 +269,7 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
     for (let i = 1; i <= n; i++) {
       t.wa.pending.push({ jid: `${i}@lid` });
       await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: `${i}@lid`, action: "created" });
-      await t.bot.handleText({ fromJid: `${i}@lid`, text: "Name: Sample Applicant" });
+      await t.bot.handleText({ fromJid: `${i}@lid`, text: "Name: Sample Applicant\nAndrew ID: nosuchid9\nGraduation year: 2028" });
     }
     t.advance(10 * MIN);
     await t.bot.processQuiet();
@@ -364,7 +375,8 @@ describe("intro versions", () => {
     const t = setup();
     t.settings.groups.save(GROUP, { texts: { ...DEFAULT_TEXTS, intro: "One {FORM}", intro2: "Two {FORM}", intro3: "Three {FORM}" } });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
-    expect(t.queued()[0]?.body.startsWith("Two")).toBe(true); // random 0.5 of three versions
+    await t.bot.handleText({ fromJid: "1@lid", text: "hi" }); // the intro (with the form) goes once they write
+    expect(t.queued().find((m) => m.kind === "form")?.body.startsWith("Two")).toBe(true); // random 0.5 of three versions
   });
 
   it("versions are optional, at most 3, and each must contain {FORM}", async () => {
