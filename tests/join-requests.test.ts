@@ -54,12 +54,14 @@ describe("join requests", () => {
     expect(t.repo.listApplications()[0]?.phone).toBe("97411111111"); // learned the phone the second time
   });
 
-  it("rejects a blacklisted phone right away, with no message", async () => {
+  it("rejects a blacklisted phone with no message (in WhatsApp after a random wait)", async () => {
     const t = setup();
     t.repo.addBlacklist("phone", "97411111111", "spammer");
     t.wa.pending.push({ jid: LID, altJid: PN });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
     expect(t.repo.listApplications()[0]).toMatchObject({ state: "REJECTED", decidedBy: "bot" });
+    expect(t.wa.updates).toHaveLength(0);
+    await t.runDecisions();
     expect(t.wa.updates).toEqual([{ groupJid: GROUP, requesterJid: LID, action: "reject" }]);
     expect(t.queued()).toHaveLength(0);
     await t.flush();
@@ -161,7 +163,9 @@ describe("decide", () => {
     const t = setup();
     const app = await waiting(t);
     const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected", note: "not a student" });
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({ ok: true, queued: expect.any(String) });
+    expect(t.repo.getApplication(app.id)?.state).toBe("WAITING_REPLY");
+    await t.runDecisions();
     expect(t.repo.getApplication(app.id)).toMatchObject({ state: "REJECTED", decidedBy: "user", note: "not a student" });
   });
 
@@ -169,8 +173,8 @@ describe("decide", () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.pending = [];
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
-    expect(result).toMatchObject({ ok: false, cancelled: true });
+    await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
+    await t.runDecisions();
     expect(t.repo.getApplication(app.id)?.state).toBe("CANCELLED");
   });
 
@@ -178,19 +182,23 @@ describe("decide", () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.queuedResults.push({ ok: false, gone: false, error: "not-authorized" });
-    const result = await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
-    expect(result).toMatchObject({ ok: false, cancelled: false });
-    expect(result.ok === false && result.error).toContain("not-authorized");
+    await t.bot.decide(app.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
+    await t.runDecisions();
+    expect(t.repo.listEvents(app.id).map((e) => e.detail).join(" ")).toContain("not-authorized");
     expect(t.repo.getApplication(app.id)?.state).toBe("WAITING_REPLY");
   });
 
-  it("changes nothing when WhatsApp is offline (an approval; a reject waits and is retried)", async () => {
+  it("WhatsApp offline: an approval waits in the queue and goes once it's back", async () => {
     const t = setup();
     const app = await waiting(t);
     t.wa.connected = false;
     const result = await t.bot.decide(app.id, "approve", "APPROVED", { actor: "user", action: "approved" });
-    expect(result.ok === false && result.error).toContain("not connected");
+    expect(result).toMatchObject({ ok: true, queued: expect.any(String) });
+    await t.runDecisions();
     expect(t.wa.updates).toHaveLength(0);
+    t.wa.connected = true;
+    await t.runDecisions();
+    expect(t.repo.getApplication(app.id)?.state).toBe("APPROVED");
   });
 
   it("refuses a decision the state machine does not allow", async () => {

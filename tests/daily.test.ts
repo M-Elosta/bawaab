@@ -119,6 +119,9 @@ describe("reminder and expiry timing", () => {
     t.setNow("2026-12-14T02:00:00.000Z"); // 83h: expired
     const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.expired).toBe(1);
+    // Decided now; WhatsApp is told after the random wait.
+    expect(app().state).toBe("WAITING_REPLY");
+    await t.runDecisions();
     expect(app()).toMatchObject({ state: "EXPIRED", decidedBy: "bot" });
     expect(t.wa.updates.at(-1)).toMatchObject({ requesterJid: LID, action: "reject" });
     await t.flush();
@@ -132,7 +135,9 @@ describe("reminder and expiry timing", () => {
     await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(app().state).toBe("WAITING_REPLY");
     t.setNow(new Date(sent + 72 * HOUR).toISOString());
-    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+    const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+    expect(r.expired).toBe(1);
+    await t.runDecisions();
     expect(app().state).toBe("EXPIRED");
   });
 
@@ -166,6 +171,7 @@ describe("other daily steps", () => {
     t.repo.addBlacklist("andrew_id", "bad1", "added later");
     const r = await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
     expect(r.blacklisted).toBe(1);
+    await t.runDecisions();
     expect(app().state).toBe("REJECTED");
   });
 

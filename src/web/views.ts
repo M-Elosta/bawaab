@@ -452,7 +452,7 @@ ${
 <h2 id="decide">Decide</h2>
 ${
   data.queuedOp
-    ? html`<p class="notice" role="status">Waiting in the WhatsApp queue: ${data.queuedOp.action === "approve" ? "approve" : "reject"} at about ${formatLocal(data.queuedOp.at, ctx.tz)}. WhatsApp allows only a few approvals and rejections at a time, so this runs automatically. Nothing else can be decided until then.</p>`
+    ? html`<p class="notice" role="status">Waiting in the WhatsApp queue: ${data.queuedOp.action === "approve" ? "approve" : "reject"} at about ${formatLocal(data.queuedOp.at, ctx.tz)}. Approvals and rejections are never instant: each waits a random time after the decision (never in the quiet hours), and WhatsApp allows only a few at a time. This runs automatically. Nothing else can be decided until then.</p>`
     : data.actions.length > 0
     ? html`<form method="get" action="/applications/${app.id}/confirm">
   <label for="note">Note: what you checked${noteRequired ? " (required)" : " (optional)"}</label>
@@ -584,11 +584,11 @@ export function bulkResultPage(ctx: PageContext, results: { id: number; ok: bool
     "Bulk approve",
     ctx,
     html`<h1>Bulk approve</h1>
-<p class="notice" role="status">Approved ${ok.length} of ${results.length}.</p>
+<p class="notice" role="status">${queued.length ? `Decided ${ok.length + queued.length} of ${results.length}.` : `Approved ${ok.length} of ${results.length}.`}</p>
 ${
   queued.length
     ? html`<h2>Waiting in the WhatsApp queue (${queued.length})</h2>
-<p>WhatsApp allows at most 3 approvals and rejections per 10 minutes, a little apart. These will be approved automatically:</p>
+<p>Approvals and rejections are never instant: each goes to WhatsApp a random time after the decision (set on the Timing page), never in the quiet hours, and at most 3 per 10 minutes. These will be approved automatically at about:</p>
 <ul>${queued.map((r) => html`<li><a href="/applications/${r.id}">Applicant #${r.id}</a>: about ${formatLocal(r.queued!, ctx.tz)}</li>`)}</ul>`
     : ""
 }

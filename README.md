@@ -48,7 +48,7 @@ flowchart TD
 3. Once they have written, the bot replies with the group's intro and form: one line per field to fill in.
 4. They answer, in as many messages and in whatever format they like. Every message is saved to the application's conversation. Once they've been quiet for a few minutes, the bot reads the fields from what they wrote, sends "Thank you, we received your details", and the application moves to **Needs review**.
 5. The reviewer opens Applicant #1 on the dashboard, sees the checks (no warnings), opens the CMU directory, finds a current student with a matching name and class year, and presses **Approve**, then **Confirm**.
-6. Bawwab approves the request in WhatsApp and Test Student is added to the group. WhatsApp tells them itself; the bot sends a welcome message only if you switch that on.
+6. A random 20 minutes to 4 hours later (in the morning if that would be at night), Bawwab approves the request in WhatsApp and Test Student is added to the group. WhatsApp tells them itself; the bot sends a welcome message only if you switch that on.
 
 Each morning after Fajr (the dawn prayer, calculated for your location) the bot catches up on requests it missed while offline, closes requests past the deadline (people who never replied are rejected without a message; there are no reminders), deletes old personal data, and sends the owner a one-line summary on WhatsApp (after the quiet hours).
 
@@ -179,7 +179,7 @@ Bawwab writes to as few strangers as possible, slowly and in a human way, watche
 - **Intro versions:** each group can have up to 3 versions of the intro; each applicant gets one at random.
 - **Ban-risk score:** disconnects, "forbidden" (403) and "logged out" (401) errors, failed sends and WhatsApp's limits add up to a score from 0 to 100 that goes down again over time. At **medium** every gap doubles. At **high** all sending, approvals and rejections pause and you get an alert; **Resume sending** on the Status page works once the score is below 40. At **critical** the alert says to stop for 24 to 48 hours before reconnecting.
 - **Reach-out lock (463):** when WhatsApp blocks messages to new contacts, openers wait until 10 minutes after the lock ends; replies to people who wrote still go out.
-- **Approvals and rejections:** at most 3 per 10 minutes, 30 to 120 seconds apart. Extra ones wait in a queue (shown on Status and on the applicant's page) and run by themselves.
+- **Approvals and rejections:** never instant. Each one, blacklist rejections included, waits a random 20 minutes to 4 hours after it's decided (bell curve), and one that would fall in the quiet hours goes at a random time between 08:00 and 11:00 instead. Then WhatsApp's limit applies: at most 3 per 10 minutes, 30 to 120 seconds apart. They wait in a queue (shown on Status, with about when each goes, and on the applicant's page) and run by themselves. The application keeps its state until WhatsApp confirms.
 
 Alerts for these (risk level changes, pause, resume, the 463 lock, the opener pause, a new link) go to the alert URL from **Settings > Alerts**. The score, its reasons, the lock, today's openers, the reply rate and the queues are on the **Status** page.
 

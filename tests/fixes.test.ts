@@ -287,6 +287,7 @@ describe("applications list", () => {
     expect(app.stateSince).not.toBe(app.requestedAt); // moved to review later
     t.advance(HOUR);
     await t.bot.decide(id, "approve", "APPROVED", { actor: "user", action: "approved" });
+    await t.runDecisions();
     const done = await (await t.web().request("/?tab=done")).text();
     expect(done).toContain('<th scope="col">Decided</th>');
     expect(done).not.toContain("Waiting since");
@@ -324,6 +325,7 @@ describe("application page", () => {
   it("a closed application shows its fields read-only, and the server refuses edits", async () => {
     const { t, id } = await reviewing();
     await t.bot.decide(id, "approve", "APPROVED", { actor: "user", action: "approved" });
+    await t.runDecisions();
     const body = await (await t.web().request(`/applications/${id}`)).text();
     expect(body).not.toContain("Save fields");
     expect(body).not.toContain('name="f_name"');
@@ -337,6 +339,7 @@ describe("application page", () => {
   it("history is in plain words, with no state names", async () => {
     const { t, id } = await reviewing();
     await post(t, `/applications/${id}/action`, { action: "reject", note: "Not in the directory", send_message: "1", message_text: "Sorry" });
+    await t.runDecisions();
     await t.flush();
     const body = await (await t.web().request(`/applications/${id}`)).text();
     const history = body.slice(body.indexOf('<ol class="history">'));

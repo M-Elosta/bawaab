@@ -17,6 +17,12 @@ async function reviewing(t = setup()) {
   return { t, id: t.repo.listApplications()[0]!.id };
 }
 
+/** Move the clock to when the waiting approval or rejection is due (after the random wait). */
+const toDue = (t: ReturnType<typeof setup>) => {
+  const at = t.repo.pendingGroupOps()[0]?.notBefore;
+  if (at) t.setNow(at);
+};
+
 const history = async (t: ReturnType<typeof setup>, id: number) => {
   const body = await (await t.web().request(`/applications/${id}`)).text();
   return body.slice(body.indexOf('<ol class="history">'));
@@ -27,6 +33,7 @@ describe("every reject is logged with WhatsApp's answer", () => {
     const { t, id } = await reviewing();
     const res = await t.web().request(`/applications/${id}/action`, { method: "POST", headers: SAME, body: "action=reject&note=Not%20a%20student" });
     expect(res.status).toBe(303);
+    await t.runDecisions();
     const h = await history(t, id);
     expect(h).toContain("Rejected in WhatsApp");
     expect(h).toContain("Rejected by User");
@@ -39,14 +46,15 @@ describe("every reject is logged with WhatsApp's answer", () => {
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
     const app = t.repo.listApplications()[0]!;
     expect(app.state).toBe("REJECTED");
+    await t.runDecisions();
     expect(await history(t, app.id)).toContain("Rejected in WhatsApp");
   });
 
   it("a failed reject says so, with the error, and changes nothing", async () => {
     const { t, id } = await reviewing();
     t.wa.queuedResults.push({ ok: false, gone: false, error: "not-authorized" });
-    const r = await t.bot.decide(id, "reject", "REJECTED", { actor: "user", action: "rejected" });
-    expect(r).toMatchObject({ ok: false });
+    await t.bot.decide(id, "reject", "REJECTED", { actor: "user", action: "rejected" });
+    await t.runDecisions();
     expect(t.repo.getApplication(id)!.state).toBe("NEEDS_REVIEW");
     const h = await history(t, id);
     expect(h).toContain("Reject failed in WhatsApp");
@@ -58,6 +66,7 @@ describe("every reject is logged with WhatsApp's answer", () => {
     t.repo.addBlacklist("phone", "97411111111", "spam");
     t.wa.queuedResults.push({ ok: false, gone: false, error: "bad-request" });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, phoneJid: PN, action: "created" });
+    await t.runDecisions();
     const h = await history(t, t.repo.listApplications()[0]!.id);
     expect(h).toContain("Reject failed in WhatsApp");
     expect(h).toContain("bad-request");
@@ -71,7 +80,7 @@ describe("rejects wait and are retried", () => {
     const r = await t.bot.decide(id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(r).toMatchObject({ ok: true, queued: expect.any(String) });
     expect(t.repo.getApplication(id)!.state).toBe("NEEDS_REVIEW");
-    t.advance(2 * MIN);
+    toDue(t);
     expect(await t.bot.processGroupOps()).toBe("offline");
     t.wa.connected = true;
     expect(await t.bot.processGroupOps()).toBe("ran");
@@ -93,6 +102,8 @@ describe("rejects wait and are retried", () => {
     };
     const first = await t.bot.decide(id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(first).toMatchObject({ ok: true, queued: expect.any(String) });
+    toDue(t);
+    expect(await t.bot.processGroupOps()).toBe("ran");
     expect(await history(t, id)).toContain("WhatsApp wasn&#39;t connected; trying again");
     t.wa.connected = true;
     t.advance(2 * MIN);
@@ -102,10 +113,12 @@ describe("rejects wait and are retried", () => {
 
   it("the group-operation limit: the reject waits for its turn, then is confirmed", async () => {
     const { t, id } = await reviewing();
-    // Someone else's approval just ran: the next operation waits 30 to 120 seconds.
-    t.repo.setMeta("next_group_op_at", new Date(t.clock.now.getTime() + 75_000).toISOString());
     const r = await t.bot.decide(id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(r).toMatchObject({ ok: true, queued: expect.any(String) });
+    toDue(t);
+    // Someone else's approval just ran: the next operation waits 30 to 120 seconds.
+    t.repo.setMeta("next_group_op_at", new Date(t.clock.now.getTime() + 75_000).toISOString());
+    expect(await t.bot.processGroupOps()).toBe("waiting");
     t.advance(75_000);
     expect(await t.bot.processGroupOps()).toBe("ran");
     const h = await history(t, id);
@@ -144,6 +157,7 @@ describe("blacklist visibility", () => {
     t.repo.addBlacklist("andrew_id", "nosuchid9", "not a student");
     await reviewing(t);
     expect(t.repo.listBlacklist()[0]).toMatchObject({ hits: 1 });
+    await t.runDecisions();
     expect(t.repo.listApplications()[0]!.state).toBe("REJECTED");
   });
 });

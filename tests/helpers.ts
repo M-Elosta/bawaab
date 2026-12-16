@@ -72,6 +72,22 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
       clock.now = next;
     }
   };
+  /**
+   * Run every queued approval and rejection, moving the clock to each one's time
+   * (past the random wait after the decision and WhatsApp's limits).
+   */
+  const runDecisions = async () => {
+    for (let i = 0; i < 200; i++) {
+      const result = await bot.processGroupOps();
+      if (result === "ran" || result === "dropped") continue;
+      if (result !== "waiting") break;
+      const due = repo.pendingGroupOps().map((o) => o.notBefore ?? o.createdAt).sort()[0];
+      const hold = protection.allBlockedUntil();
+      const next = Math.max(due ? new Date(due).getTime() : 0, bot.groupOpWaitUntil()?.getTime() ?? 0, hold?.getTime() ?? 0);
+      if (next <= clock.now.getTime()) break;
+      clock.now = new Date(next);
+    }
+  };
   /** The applicant writes; then the quiet period passes and the bot settles it. */
   const reply = async (text: string, fromJid = "111111111111111@lid", altJid?: string) => {
     await bot.handleText({ fromJid, altJid, text });
@@ -105,7 +121,7 @@ export function setup(opts: { start?: string; env?: Record<string, string> } = {
       body: string;
       notBefore: string | null;
     }[]);
-  return { queued, clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush, reply, app, web, limiter, protection, alerts, scheduled, runScheduled };
+  return { queued, runDecisions, clock, config, settings, repo, wa, logger, bot, outbox, sleeps, advance, setNow, flush, reply, app, web, limiter, protection, alerts, scheduled, runScheduled };
 }
 
 export const HOUR = 3_600_000;

@@ -112,7 +112,7 @@ const DONE_MESSAGES: Record<string, string> = {
   reject: "Rejected.",
   reject_blacklist: "Rejected and blacklisted.",
   needs_human: "Marked as needing a human.",
-  queued: "Waiting in the WhatsApp queue: WhatsApp allows only a few approvals and rejections at a time (at most 3 per 10 minutes). It will be done automatically; the time is shown below.",
+  queued: "Decided. It goes to WhatsApp after a random wait (never instant, never in the quiet hours), then within WhatsApp's limit of 3 per 10 minutes. It will be done automatically; the time is shown below.",
   note: "Note saved.",
   fields: "Fields saved.",
   message: "Message queued. It will be sent after the usual random gap.",
@@ -598,10 +598,13 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const lastRunAt = repo.getMeta("last_daily_run_at");
     const timing = settings.timing();
     const due = nextDueAt(repo, timing, config.TZ, deps.protection);
-    const ops = repo.pendingGroupOps();
-    const opWait = bot.groupOpWaitUntil();
-    const firstOp = ops[0]?.notBefore;
-    const nextOp = ops.length ? [firstOp, opWait?.toISOString()].filter((x): x is string => !!x).sort().at(-1) ?? now.toISOString() : undefined;
+    // Each waiting approval or rejection, soonest first, with about when it goes to WhatsApp.
+    const opWait = bot.groupOpWaitUntil()?.toISOString();
+    const ops = repo
+      .pendingGroupOps()
+      .map((o) => ({ to: `Applicant #${o.applicationId}`, action: o.action, at: [o.notBefore ?? o.createdAt, opWait ?? ""].sort().at(-1)! }))
+      .sort((a, b) => a.at.localeCompare(b.at));
+    const nextOp = ops[0]?.at;
     const done = c.req.query("done");
     return c.html(
       statusPage(ctx(c), {
@@ -625,7 +628,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         protection: deps.protection?.status(),
         waitingList: waitingList(now, timing),
         openers: deps.protection?.openerStatus(timing, config.TZ),
-        groupOps: { waiting: ops.length, nextAt: nextOp },
+        groupOps: { waiting: ops.length, nextAt: nextOp, delayMin: timing.decisionDelayMin, list: ops },
         ...(done === "resumed" ? { notice: "Sending resumed." } : done === "started" ? { notice: "Sending started. Nothing goes out for 15 minutes; then messages go out slowly, one by one." } : {}),
       }),
     );

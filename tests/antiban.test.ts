@@ -264,6 +264,12 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
     expect(classifyGroupOpError("item-not-found")).toBeUndefined();
   });
 
+  /** Move the clock to when the waiting approvals and rejections are due (after the random wait). */
+  const toDue = (t: ReturnType<typeof setup>) => {
+    const at = t.repo.pendingGroupOps()[0]?.notBefore;
+    if (at) t.setNow(at);
+  };
+
   async function reviewing(n: number) {
     const t = setup();
     for (let i = 1; i <= n; i++) {
@@ -280,16 +286,17 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
     const t = await reviewing(4);
     const results = [];
     for (let id = 1; id <= 4; id++) results.push(await t.bot.decide(id, "approve", "APPROVED", { actor: "user", action: "approved" }));
-    expect(results[0]).toMatchObject({ ok: true });
-    expect(results[0]).not.toHaveProperty("queued");
-    for (const r of results.slice(1)) expect(r).toMatchObject({ ok: true, queued: expect.any(String) });
-    expect(t.wa.updates).toHaveLength(1);
+    // None is instant: all four wait a random time after the decision.
+    for (const r of results) expect(r).toMatchObject({ ok: true, queued: expect.any(String) });
+    expect(t.wa.updates).toHaveLength(0);
     expect(t.repo.getApplication(2)!.state).toBe("NEEDS_REVIEW");
     const status = await (await t.web().request("/status")).text();
-    expect(status).toContain("<dt>Approvals and rejections waiting</dt><dd>3");
+    expect(status).toContain("<dt>Approvals and rejections waiting</dt><dd>4");
     const page = await (await t.web().request("/applications/2")).text();
     expect(page).toContain("Waiting in the WhatsApp queue: approve at about");
     expect(page).not.toContain('value="approve">Approve</button>');
+    toDue(t); // at random 0.5 all four are due at the same time
+    expect(await t.bot.processGroupOps()).toBe("ran");
     expect(await t.bot.processGroupOps()).toBe("waiting"); // 30 to 120 s apart
     t.advance(75_000); // the gap at random 0.5
     expect(await t.bot.processGroupOps()).toBe("ran");
@@ -318,8 +325,10 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
   it("rate-overlimit and account_reachout_restricted are warning signs: wait 10 minutes, don't retry quickly", async () => {
     const t = await reviewing(1);
     t.wa.queuedResults.push({ ok: false, gone: false, error: "rate-overlimit" });
-    const r = await t.bot.decide(1, "approve", "APPROVED", { actor: "user", action: "approved" });
-    expect(r).toMatchObject({ ok: true, queued: new Date(t.clock.now.getTime() + 10 * MIN).toISOString() });
+    await t.bot.decide(1, "approve", "APPROVED", { actor: "user", action: "approved" });
+    toDue(t);
+    expect(await t.bot.processGroupOps()).toBe("ran");
+    expect(t.repo.pendingGroupOps()[0]?.notBefore).toBe(new Date(t.clock.now.getTime() + 10 * MIN).toISOString());
     expect(t.protection.status()).toMatchObject({ risk: "medium", score: 25 });
     expect(t.protection.status().reasons.join(" ")).toContain("rate-overlimit");
     t.advance(5 * MIN);
@@ -346,8 +355,11 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
       t.wa.pending.push({ jid: lid });
       await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: lid, phoneJid: `${pn}@s.whatsapp.net`, action: "created" });
     }
-    expect(t.wa.updates).toHaveLength(1);
-    expect(t.repo.pendingGroupOps()).toHaveLength(1);
+    expect(t.wa.updates).toHaveLength(0);
+    expect(t.repo.pendingGroupOps()).toHaveLength(2);
+    toDue(t);
+    expect(await t.bot.processGroupOps()).toBe("ran");
+    expect(await t.bot.processGroupOps()).toBe("waiting");
     t.advance(2 * MIN);
     await t.bot.processGroupOps();
     expect(t.wa.updates.map((u) => [u.requesterJid, u.action])).toEqual([
@@ -361,7 +373,7 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
     t.protection.onDisconnected(403);
     const r = await t.bot.decide(1, "approve", "APPROVED", { actor: "user", action: "approved" });
     expect(r).toMatchObject({ ok: true, queued: expect.any(String) });
-    t.advance(5 * MIN);
+    toDue(t);
     expect(await t.bot.processGroupOps()).toBe("paused");
     expect(t.wa.updates).toEqual([]);
   });

@@ -165,6 +165,7 @@ describe("export", () => {
     await t.reply("Name: Ahmed Ali\nAndrew ID: aali\nGraduation year: 2027\nmy secret story", "1@lid");
     t.wa.pending.push({ jid: "1@lid" });
     await t.bot.decide(1, "approve", "APPROVED", { actor: "user", action: "approved" });
+    await t.runDecisions();
     const csv = await (await web.request("/export/decisions.csv?ok=1")).text();
     expect(csv).toContain("1,120363000000000000@g.us,Test Group,APPROVED");
     expect(csv).toContain("Ahmed Ali,aali,2027");
