@@ -284,3 +284,57 @@ describe("P1: a message WhatsApp delivers twice is handled once", () => {
     expect((t.repo.db.prepare("SELECT COUNT(*) AS n FROM seen_incoming").get() as { n: number }).n).toBe(1);
   });
 });
+
+describe("P1: catching up after every reconnect", () => {
+  it("runs after every connect, not only the first", async () => {
+    const { CatchUp } = await import("../src/bot/catch-up.ts");
+    let runs = 0;
+    const catchUp = new CatchUp(async () => runs++);
+    await catchUp.onConnected();
+    await catchUp.onConnected();
+    await catchUp.onConnected();
+    expect(runs).toBe(3);
+  });
+
+  it("never runs two at once", async () => {
+    const { CatchUp } = await import("../src/bot/catch-up.ts");
+    let runs = 0;
+    let finish: () => void = () => undefined;
+    const catchUp = new CatchUp(() => {
+      runs++;
+      return new Promise<void>((resolve) => (finish = resolve));
+    });
+    const first = catchUp.onConnected();
+    await catchUp.onConnected(); // a connect while the first is still running
+    finish();
+    await first;
+    expect(runs).toBe(1);
+  });
+
+  it("a failed catch-up doesn't stop the next one", async () => {
+    const { CatchUp } = await import("../src/bot/catch-up.ts");
+    const errors: unknown[] = [];
+    let runs = 0;
+    const catchUp = new CatchUp(async () => {
+      if (++runs === 1) throw new Error("WhatsApp timed out");
+    }, (err) => errors.push(err));
+    await catchUp.onConnected();
+    await catchUp.onConnected();
+    expect(runs).toBe(2);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("a request made while disconnected is picked up after the reconnect", async () => {
+    const { CatchUp } = await import("../src/bot/catch-up.ts");
+    const t = setup();
+    const catchUp = new CatchUp(() => t.bot.reconcile());
+    await catchUp.onConnected(); // the first connect: nothing waiting
+    expect(t.repo.listApplications()).toHaveLength(0);
+    // Disconnected: a request comes in and its event never reaches the bot.
+    t.wa.connected = false;
+    t.wa.pending.push({ jid: "123456789012345@lid" });
+    t.wa.connected = true;
+    await catchUp.onConnected(); // the reconnect
+    expect(t.repo.listApplications()).toHaveLength(1);
+  });
+});

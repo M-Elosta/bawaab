@@ -50,7 +50,7 @@ flowchart TD
 5. The reviewer opens Applicant #1 on the dashboard, sees the checks (no warnings), opens the CMU directory, finds a current student with a matching name and class year, and presses **Approve**, then **Confirm**.
 6. A random 20 minutes to 4 hours later (in the morning if that would be at night), Bawwab approves the request in WhatsApp and Test Student is added to the group. WhatsApp tells them itself; the bot sends a welcome message only if you switch that on.
 
-Each morning after Fajr (the dawn prayer, calculated for your location) the bot catches up on requests it missed while offline, closes requests past the deadline (people who never replied are rejected without a message; there are no reminders), deletes old personal data, and sends the owner a one-line summary on WhatsApp (after the quiet hours).
+Whenever WhatsApp connects or reconnects, the bot catches up on join requests it missed while disconnected. Each morning after Fajr (the dawn prayer, calculated for your location) it catches up again, closes requests past the deadline (people who never replied are rejected without a message; there are no reminders), deletes old personal data, and sends the owner a one-line summary on WhatsApp (after the quiet hours).
 
 ## Screenshots
 
