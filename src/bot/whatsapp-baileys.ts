@@ -25,7 +25,7 @@ import qrcode from "qrcode-terminal";
 import type { Logger } from "../logger.ts";
 import { decideReconnect } from "./reconnect.ts";
 import { ReconnectTimer } from "./reconnect-timer.ts";
-import type { GroupInfo, LinkState, LinkStatus, Person, RequestActionResult, WhatsApp, WhatsAppEvents } from "./whatsapp.ts";
+import { isRecentIncoming, type GroupInfo, type LinkState, type LinkStatus, type Person, type RequestActionResult, type WhatsApp, type WhatsAppEvents } from "./whatsapp.ts";
 
 export interface BaileysOptions {
   authDir: string;
@@ -310,12 +310,15 @@ export class BaileysWhatsApp implements WhatsApp {
         );
       }
 
+      // New messages come as "notify". Messages sent while the bot was offline come
+      // as "append" when it reconnects: those count too (a repeat is ignored later).
       const upsert = events["messages.upsert"];
-      if (upsert && upsert.type === "notify") {
+      if (upsert && (upsert.type === "notify" || upsert.type === "append")) {
         for (const msg of upsert.messages) {
           const from = msg.key.remoteJid;
           // Only private text messages from other people.
           if (!from || msg.key.fromMe) continue;
+          if (upsert.type === "append" && !isRecentIncoming(msg.messageTimestamp, Date.now())) continue;
           if (isJidGroup(from) || isJidBroadcast(from) || isJidStatusBroadcast(from) || isJidNewsletter(from)) continue;
           const content = normalizeMessageContent(msg.message);
           const text = content?.conversation ?? content?.extendedTextMessage?.text;

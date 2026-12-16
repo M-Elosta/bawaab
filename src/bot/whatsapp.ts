@@ -135,3 +135,18 @@ export function phoneFromPnJid(jid: string | undefined): string | undefined {
 export function phoneToJid(phone: string): string {
   return `${phone}@s.whatsapp.net`;
 }
+
+/** Messages sent while the bot was offline older than this are not picked up on reconnect. */
+export const OFFLINE_MESSAGE_MAX_AGE_MS = 14 * 24 * 60 * 60_000;
+
+/**
+ * A message WhatsApp delivered late (sent while the bot was offline): recent enough
+ * to handle? `timestamp` is WhatsApp's send time in seconds (a number or a Long).
+ * No time at all: handle it. Pure.
+ */
+export function isRecentIncoming(timestamp: unknown, nowMs: number): boolean {
+  if (timestamp === null || timestamp === undefined) return true;
+  const seconds = Number(timestamp);
+  if (!Number.isFinite(seconds)) return true;
+  return nowMs - seconds * 1000 <= OFFLINE_MESSAGE_MAX_AGE_MS;
+}

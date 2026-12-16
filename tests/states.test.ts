@@ -41,7 +41,7 @@ describe("state machine", () => {
   });
 
   it("offers the right buttons per state", () => {
-    expect(availableActions("WAITING_REPLY")).toEqual(["reject"]);
+    expect(availableActions("WAITING_REPLY")).toEqual(["approve", "reject"]);
     expect(availableActions("NEEDS_REVIEW")).toEqual(["approve", "reject", "needs_human"]);
     expect(availableActions("NEEDS_HUMAN")).toEqual(["approve", "reject"]);
     expect(availableActions("APPROVED")).toEqual([]);

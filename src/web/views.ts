@@ -534,6 +534,7 @@ export function confirmPage(
     ctx,
     html`<h1>Confirm: ${label}</h1>
 <p>${CONSEQUENCES[action]}</p>
+${action === "approve" && app.state === "WAITING_REPLY" ? html`<p class="notice" role="status">They haven't answered the form here yet. Approving lets them in anyway, and anything still waiting to be sent to them (the opener or the form) is cancelled.</p>` : ""}
 <dl class="fields">
   <dt>Applicant</dt><dd>${applicantLabel(app)}, ${STATE_LABELS[app.state]}</dd>
   <dt>Signed in as</dt><dd>${ctx.role === "agent" ? "AI agent" : "User"}</dd>
