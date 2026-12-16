@@ -726,6 +726,30 @@ export class Repo {
     return rows.length;
   }
 
+  // ── Held while "Reply to messages and requests" is off ──
+
+  holdIncoming(kind: "text" | "join", payload: string): void {
+    this.db.prepare("INSERT INTO held_incoming (kind, payload, received_at) VALUES (?, ?, ?)").run(kind, payload, this.nowIso());
+  }
+
+  /** Everything held, oldest first. */
+  listHeldIncoming(): { id: number; kind: "text" | "join"; payload: string; receivedAt: string }[] {
+    return this.db.prepare("SELECT id, kind, payload, received_at AS receivedAt FROM held_incoming ORDER BY id").all() as {
+      id: number;
+      kind: "text" | "join";
+      payload: string;
+      receivedAt: string;
+    }[];
+  }
+
+  deleteHeldIncoming(id: number): void {
+    this.db.prepare("DELETE FROM held_incoming WHERE id = ?").run(id);
+  }
+
+  countHeldIncoming(): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM held_incoming").get() as { n: number }).n;
+  }
+
   /** Unsent replies (warm messages) and when each may go, for moving the ones held by the quiet hours. */
   listUnsentWarm(maxAttempts: number): { id: number; notBefore: string | null; createdAt: string }[] {
     return this.db

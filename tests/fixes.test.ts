@@ -258,12 +258,12 @@ describe("Settings: Timing tab", () => {
     expect(res.headers.get("location")).toBe("/settings/timing?done=timing");
     expect(t.settings.timing()).toMatchObject({ replyDeadlineHours: 120, reminderCount: 2, maxPerDay: 40, gapSec: { min: 45, max: 90 } });
     const body = await (await t.web().request("/settings/timing")).text();
-    expect(body).toContain('<span class="tag">Advanced settings: changed</span>');
+    expect(body).toContain('<span class="tag">Changed from the defaults</span>');
     // Turning the warm-up off also counts as an advanced change.
     const { warmup_enabled: _, ...withoutWarmup } = form;
     await post(t, "/settings/timing", { ...withoutWarmup, gapSec_min: "20" });
     expect(t.settings.warmupEnabled()).toBe(false);
-    expect(await (await t.web().request("/settings/timing")).text()).toContain("Advanced settings: changed");
+    expect(await (await t.web().request("/settings/timing")).text()).toContain("Changed from the defaults");
   });
 });
 

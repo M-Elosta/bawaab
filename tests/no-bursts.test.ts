@@ -119,6 +119,11 @@ describe("a normal restart", () => {
     expect(await t.bot.processGroupOps()).toBe("paused");
     t.protection.startSending();
     t.advance(16 * MIN);
+    // The hold is over, but it still doesn't go right away: a fresh random wait (95 minutes at random 0.5).
+    expect(await t.bot.processGroupOps()).toBe("waiting");
+    t.advance(94 * MIN);
+    expect(await t.bot.processGroupOps()).toBe("waiting");
+    t.advance(1 * MIN);
     expect(await t.bot.processGroupOps()).toBe("ran");
     expect(t.repo.getApplication(id)!.state).toBe("APPROVED");
   });
@@ -210,10 +215,10 @@ describe("messages waiting over an hour", () => {
     expect(t.wa.sent).toEqual([]);
     const rows = t.repo.db.prepare("SELECT kind, not_before FROM outbox ORDER BY id").all() as { kind: string; not_before: string }[];
     const now = t.clock.now.getTime();
-    // A reply: 3 to 20 minutes from now (12 at random 0.5). A cold message: within 3 hours (90 minutes).
+    // A reply: 3 to 20 minutes from now (12 at random 0.5). A cold message: 10 minutes to 3 hours (95 minutes), never right away.
     expect(rows).toEqual([
       { kind: "message", not_before: new Date(now + 12 * MIN).toISOString() },
-      { kind: "intro", not_before: new Date(now + 90 * MIN).toISOString() },
+      { kind: "intro", not_before: new Date(now + 95 * MIN).toISOString() },
     ]);
   });
 

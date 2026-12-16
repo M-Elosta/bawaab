@@ -629,10 +629,38 @@ export function createApp(deps: WebDeps): Hono<Env> {
         waitingList: waitingList(now, timing),
         openers: deps.protection?.openerStatus(timing, config.TZ),
         groupOps: { waiting: ops.length, nextAt: nextOp, delayMin: timing.decisionDelayMin, list: ops },
-        ...(done === "resumed" ? { notice: "Sending resumed." } : done === "started" ? { notice: "Sending started. Nothing goes out for 15 minutes; then messages go out slowly, one by one." } : {}),
+        switches: {
+          sendingOff: deps.protection?.sendingOff() ?? false,
+          receivingOffSince: settings.receivingOffSince(),
+          held: repo.countHeldIncoming(),
+          afterConnectMin: timing.afterConnectMin,
+        },
+        ...(statusNotice(done) ? { notice: statusNotice(done) } : {}),
       }),
     );
   });
+
+  /** The line shown after a button on the Status page. */
+  const statusNotice = (done: string | undefined): string | undefined => {
+    const until = deps.protection?.allBlockedUntil();
+    const wait = until ? `Nothing goes out until ${formatClock(until.toISOString(), config.TZ)}, then messages go out slowly, one by one.` : "Messages go out slowly, one by one.";
+    switch (done) {
+      case "resumed":
+        return "Sending resumed.";
+      case "started":
+        return `Sending started. ${wait}`;
+      case "sending_on":
+        return `Sending is on again. ${wait}`;
+      case "sending_off":
+        return "Sending is off. Messages, approvals and rejections wait here until you turn it back on. Nothing is lost.";
+      case "receiving_on":
+        return "Replies are on again. Anything that came in while they were off is being handled now, with the usual random waits.";
+      case "receiving_off":
+        return "Replies are off. New messages and join requests are kept, not read and not answered, and nobody's 3 days run until you turn replies back on.";
+      default:
+        return undefined;
+    }
+  };
 
   /** Every waiting message with about when it would go out (Status). Applicants by number only. */
   const waitingList = (now: Date, timing: ReturnType<typeof settings.timing>) => {
@@ -641,8 +669,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const p = deps.protection;
     const hold = p?.allBlockedUntil();
     const gated = !!p?.status().gate;
-    // With the gate closed, assume "Start sending" is pressed now: then 15 minutes of hold.
-    const startAt = gated ? new Date(now.getTime() + 15 * 60_000) : hold && hold > now ? hold : now;
+    // With the gate closed, assume "Start sending" is pressed now: then the usual wait after it.
+    const afterStart = ((timing.afterConnectMin.min + timing.afterConnectMin.max) / 2) * 60_000;
+    const startAt = gated ? new Date(now.getTime() + afterStart) : hold && hold > now ? hold : now;
     const quietEnd = quietHoursEnd(startAt, config.TZ, timing.quietHours);
     const mid = (r: { min: number; max: number }) => (r.min + r.max) / 2;
     const meta = (k: string) => (repo.getMeta(k) ? new Date(repo.getMeta(k)!) : undefined);
@@ -671,6 +700,34 @@ export function createApp(deps: WebDeps): Hono<Env> {
     deps.protection?.startSending();
     repo.addEvent(null, "user", "sending_started", "Sending started from the Status page");
     return c.redirect("/status?done=started", 303);
+  });
+
+  // The "Send messages" switch (user only). Off holds everything that goes to WhatsApp.
+  app.post("/status/sending", userOnly, async (c) => {
+    const body = await c.req.parseBody();
+    const on = body["on"] === "1";
+    if (!deps.protection) return c.redirect("/status", 303);
+    if (deps.protection.sendingOff() !== !on) {
+      deps.protection.setSending(on);
+      repo.addEvent(null, "user", on ? "sending_on" : "sending_off", on ? "Sending turned on from the Status page" : "Sending turned off from the Status page");
+    }
+    return c.redirect(`/status?done=${on ? "sending_on" : "sending_off"}`, 303);
+  });
+
+  // The "Reply to messages and requests" switch (user only).
+  app.post("/status/receiving", userOnly, async (c) => {
+    const body = await c.req.parseBody();
+    const on = body["on"] === "1";
+    const { changed, handled } = await bot.setReceiving(on);
+    if (changed) {
+      repo.addEvent(
+        null,
+        "user",
+        on ? "receiving_on" : "receiving_off",
+        on ? `Replies turned on from the Status page (${handled} kept messages and requests handled)` : "Replies turned off from the Status page",
+      );
+    }
+    return c.redirect(`/status?done=${on ? "receiving_on" : "receiving_off"}`, 303);
   });
 
   // "Resume sending" after an automatic pause (user only). Works only below a score of 40.

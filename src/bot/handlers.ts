@@ -87,6 +87,9 @@ function sameGroup(a: string, b: string): boolean {
   return normalizeJid(a) === normalizeJid(b);
 }
 
+/** Meta key: approvals and rejections were held back, so spread them when the hold ends. */
+const GROUP_OPS_HELD_KEY = "group_ops_held";
+
 export class Bot {
   private readonly deps: BotDeps;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -166,6 +169,11 @@ export class Bot {
     const { repo, logger } = this.deps;
     // Only enabled groups are screened. Everything about other groups is ignored.
     if (!this.isEnabled(event.groupJid)) return;
+    // Replies switched off: keep it, untouched, for when they're switched back on.
+    if (this.deps.settings.receivingOff?.()) {
+      repo.holdIncoming("join", JSON.stringify({ event, source }));
+      return;
+    }
 
     const phone = phoneFromPnJid(event.phoneJid) ?? (await this.deps.wa.phoneForJid(event.requesterJid));
     const personApps = repo.findOpenApplications([event.requesterJid, event.phoneJid], phone);
@@ -380,6 +388,11 @@ export class Bot {
     const { repo, wa, config, settings } = this.deps;
     const own = wa.ownJids().map(normalizeJid);
     if (own.includes(normalizeJid(msg.fromJid))) return;
+    // Replies switched off: keep it (not even marked as read) for when they're switched back on.
+    if (settings.receivingOff?.()) {
+      repo.holdIncoming("text", JSON.stringify({ ...msg, text: storableMessage(msg.text) }));
+      return;
+    }
 
     const phone = phoneFromPnJid(msg.altJid) ?? phoneFromPnJid(msg.fromJid);
     // One private chat, so a message counts for all of this person's open applications.
@@ -536,6 +549,36 @@ export class Bot {
     schedule(at - now.getTime(), () => {
       wa.markRead(msg.ref).catch((err: unknown) => logger.debug({ err: err instanceof Error ? err.message : String(err) }, "could not mark as read"));
     });
+  }
+
+  /**
+   * The "Reply to messages and requests" switch on the Status page (user only).
+   * Off: messages and join requests are kept, untouched (not read, no reply), and
+   * nobody's deadline runs. On: each one is handled in order as if it just arrived,
+   * so replies get the usual random waits and go out one by one (no burst).
+   */
+  async setReceiving(on: boolean): Promise<{ changed: boolean; handled: number }> {
+    const { repo, settings, logger } = this.deps;
+    const changed = settings.setReceiving?.(on) ?? false;
+    if (!on && changed) logger.warn("replies turned off from the dashboard: incoming messages and requests are kept");
+    if (!on) return { changed, handled: 0 };
+    let handled = 0;
+    for (const held of repo.listHeldIncoming()) {
+      try {
+        if (held.kind === "text") await this.handleText(JSON.parse(held.payload) as IncomingText);
+        else {
+          const { event, source } = JSON.parse(held.payload) as { event: JoinRequestEvent; source: string };
+          await this.handleJoinRequest(event, source);
+        }
+        handled++;
+      } catch (err) {
+        logger.error({ err, heldId: held.id }, "could not handle a held message or request");
+      } finally {
+        repo.deleteHeldIncoming(held.id);
+      }
+    }
+    if (changed) logger.info({ handled }, "replies turned back on from the dashboard");
+    return { changed, handled };
   }
 
   // ── People added to the group ────────────────────────────────────────────
@@ -803,11 +846,21 @@ export class Bot {
       repo.rescheduleGroupOp(op.id, this.outsideQuietHours(now).toISOString());
       return "waiting";
     }
-    if (this.deps.protection?.pausedReason()) return "paused";
+    // Held back (paused, switched off, the wait after a link or restart, offline): remember it,
+    // so when that ends the waiting ones don't all go at once (see spreadHeldGroupOps).
+    const held = (r: "paused" | "waiting" | "offline") => {
+      repo.setMeta(GROUP_OPS_HELD_KEY, "1");
+      return r;
+    };
+    if (this.deps.protection?.pausedReason()) return held("paused");
     const hold = this.deps.protection?.allBlockedUntil?.();
-    if (hold && hold.getTime() > repo.now().getTime()) return "waiting";
+    if (hold && hold.getTime() > repo.now().getTime()) return held("waiting");
+    if (!wa.isConnected()) return held("offline");
+    if (repo.getMeta(GROUP_OPS_HELD_KEY)) {
+      repo.deleteMeta(GROUP_OPS_HELD_KEY);
+      if (this.spreadHeldGroupOps() > 0) return "waiting";
+    }
     if (this.groupOpWaitUntil()) return "waiting";
-    if (!wa.isConnected()) return "offline";
     const app = repo.getApplication(op.applicationId);
     if (!app || (op.targetState && !TRANSITIONS[app.state].includes(op.targetState))) {
       repo.finishGroupOp(op.id, "dropped");
@@ -817,6 +870,24 @@ export class Bot {
     if (this.inFlight.has(app.id)) return "waiting";
     await this.runGroupOp(op, op.id);
     return "ran";
+  }
+
+  /**
+   * After a hold ends, each approval or rejection that came due meanwhile gets its own
+   * fresh random time (the Timing page's "when sending starts again" range, never zero),
+   * so nothing goes to WhatsApp right away and they don't go together.
+   */
+  private spreadHeldGroupOps(): number {
+    const { repo, settings } = this.deps;
+    const now = repo.now().getTime();
+    let moved = 0;
+    for (const op of repo.pendingGroupOps()) {
+      if (new Date(op.notBefore ?? op.createdAt).getTime() > now) continue;
+      const minutes = Math.max(1, pick(settings.timing().releaseColdMin, this.random));
+      repo.rescheduleGroupOp(op.id, new Date(now + minutes * 60_000).toISOString());
+      moved++;
+    }
+    return moved;
   }
 
   private safeTransition(id: number, to: State, actor: Actor, action: string, detail: string): boolean {
