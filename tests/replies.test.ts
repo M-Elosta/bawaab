@@ -113,6 +113,7 @@ describe("freeform replies", () => {
     const { t, app } = await waiting();
     t.repo.addBlacklist("andrew_id", "aali", "removed before");
     await t.reply(GOOD);
+    await t.runDecisions();
     expect(t.repo.getApplication(app.id)).toMatchObject({ state: "REJECTED", decidedBy: "bot" });
     expect(t.wa.updates.at(-1)).toMatchObject({ action: "reject" });
     await t.flush();
@@ -127,6 +128,7 @@ describe("freeform replies", () => {
     const { t: t2, app } = await waiting();
     await t2.reply(GOOD);
     await t2.bot.decide(app.id, "approve", "APPROVED", { actor: "user", action: "approved" });
+    await t2.runDecisions();
     const before = t2.repo.listMessages(app.id).length;
     await t2.bot.handleText({ fromJid: LID, text: "thanks!" });
     expect(t2.repo.listMessages(app.id)).toHaveLength(before);

@@ -319,6 +319,7 @@ describe("several groups", () => {
     t.wa.pending.push({ jid: LID });
     const result = await t.bot.decide(old.id, "reject", "REJECTED", { actor: "user", action: "rejected" });
     expect(result.ok).toBe(true);
+    await t.runDecisions();
     expect(t.wa.updates.at(-1)).toMatchObject({ groupJid: GROUP, requesterJid: LID });
   });
 
@@ -341,6 +342,7 @@ describe("several groups", () => {
     t.settings.groups.save(GROUP, { texts: { ...g.texts, approved: { on: true, text: "Welcome to {GROUP_NAME}" } } });
     const res = await t.web("user").request(`/applications/${id}/action`, { method: "POST", headers: SAME, body: "action=approve" });
     expect(res.status).toBe(303);
+    await t.runDecisions();
     expect(t.queued().find((m) => m.kind === "approved")?.body).toBe("Welcome to Test Group");
   });
 

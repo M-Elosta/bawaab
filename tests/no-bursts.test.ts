@@ -107,6 +107,8 @@ describe("a normal restart", () => {
     await t.reply("Name: Sample Applicant", "1@lid");
     const id = t.repo.listApplications()[0]!.id;
     restart(t);
+    // This test is about the hold: the decision itself waits only a minute.
+    t.settings.setTiming({ ...t.settings.timing(), decisionDelayMin: { min: 1, max: 1 } });
     const r = await t.bot.decide(id, "approve", "APPROVED", { actor: "user", action: "approved" });
     expect(r).toMatchObject({ ok: true, queued: expect.any(String) });
     expect(t.wa.updates).toEqual([]);

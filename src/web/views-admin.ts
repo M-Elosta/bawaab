@@ -77,8 +77,15 @@ export interface StatusData {
   daily: { todaysFajr: string; lastRun: string | undefined; nextRun: string | "due" };
   /** Anti-ban protections (src/protection.ts), when they run. */
   protection?: ProtectionStatus | undefined;
-  /** Approvals and rejections waiting for WhatsApp's limits. */
-  groupOps: { waiting: number; nextAt?: string | undefined };
+  /** Approvals and rejections waiting: their random wait after the decision, then WhatsApp's limits. */
+  groupOps: {
+    waiting: number;
+    nextAt?: string | undefined;
+    /** The random wait after a decision (minutes). */
+    delayMin?: { min: number; max: number } | undefined;
+    /** Each one: an applicant number (never their text), approve or reject, and about when (ISO). */
+    list?: { to: string; action: "approve" | "reject"; at: string }[] | undefined;
+  };
   /** Openers (first messages to strangers): today's count and limit, the reply rate, a pause. */
   openers?: { sentToday: number; cap: number; replyRate: number | undefined; pausedUntil: string | undefined } | undefined;
   /** Every waiting message: what, to whom (an applicant number, never their text), and about when (ISO). */
@@ -139,8 +146,20 @@ ${
     : html`<p>Not running.</p>`
 }
 <dl class="fields">
-  <dt>Approvals and rejections waiting</dt><dd>${groupOps.waiting}${groupOps.nextAt ? html`, next at about ${formatLocal(groupOps.nextAt, ctx.tz)}` : ""} <small>(WhatsApp allows at most 3 per 10 minutes, 30 to 120 seconds apart)</small></dd>
-</dl>`;
+  <dt>Approvals and rejections waiting</dt><dd>${groupOps.waiting}${groupOps.nextAt ? html`, next at about ${formatLocal(groupOps.nextAt, ctx.tz)}` : ""} <small>(${
+    groupOps.delayMin ? `each waits ${formatMinutes(groupOps.delayMin.min)} to ${formatMinutes(groupOps.delayMin.max)} after the decision, never in the quiet hours; then ` : ""
+  }WhatsApp allows at most 3 per 10 minutes, 30 to 120 seconds apart)</small></dd>
+</dl>
+${groupOpsSection(ctx, groupOps.list)}`;
+}
+
+function groupOpsSection(ctx: PageContext, list: StatusData["groupOps"]["list"]): Html {
+  if (!list || list.length === 0) return html``;
+  return html`<div class="scroll"><table>
+  <caption>Approvals and rejections waiting (${list.length}): about when each goes to WhatsApp</caption>
+  <thead><tr><th scope="col">Applicant</th><th scope="col">Action</th><th scope="col">About when</th></tr></thead>
+  <tbody>${list.map((o) => html`<tr><td>${o.to}</td><td>${o.action === "approve" ? "approve" : "reject"}</td><td>${formatLocal(o.at, ctx.tz)}</td></tr>`)}</tbody>
+</table></div>`;
 }
 
 export function statusPage(ctx: PageContext, d: StatusData): Html {
@@ -442,7 +461,18 @@ export function formatMinutes(total: number): string {
 }
 
 function rangeInputs(
-  key: "introDelaySec" | "quietMin" | "gapSec" | "coldGapMin" | "warmDelayMin" | "releaseColdMin" | "openerDelayMin" | "morningMin" | "readDelaySec" | "groupOpGapSec",
+  key:
+    | "introDelaySec"
+    | "quietMin"
+    | "gapSec"
+    | "coldGapMin"
+    | "warmDelayMin"
+    | "releaseColdMin"
+    | "openerDelayMin"
+    | "morningMin"
+    | "readDelaySec"
+    | "groupOpGapSec"
+    | "decisionDelayMin",
   label: string, r: { min: number; max: number }): Html {
   const lim = TIMING_LIMITS[key];
   return html`<fieldset>
@@ -486,7 +516,7 @@ export function timingPage(
     <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
     ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
     <p><small>Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</small></p>
-    ${rangeInputs("morningMin", "Opener that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
+    ${rangeInputs("morningMin", "Opener, approval or rejection that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
     <p><small>Now ${formatMinutes(t.morningMin.min)} to ${formatMinutes(t.morningMin.max)} after the quiet hours end.</small></p>
     <fieldset>
       <legend>Openers a day (new contacts)</legend>
@@ -516,6 +546,8 @@ export function timingPage(
     ${rangeInputs("releaseColdMin", "When sending starts again after any pause (quiet hours, Start sending, a hold or lock ending): the first cold message goes this many minutes later (minutes)", t.releaseColdMin)}
     <p><small>Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together.</small></p>
     ${rangeInputs("readDelaySec", "Mark an applicant's message as read after (seconds)", t.readDelaySec)}
+    ${rangeInputs("decisionDelayMin", "Approvals and rejections (blacklist ones too): wait after the decision before WhatsApp is told (minutes)", t.decisionDelayMin)}
+    <p><small>Now ${formatMinutes(t.decisionDelayMin.min)} to ${formatMinutes(t.decisionDelayMin.max)}. Never instant, and never in the quiet hours.</small></p>
     ${rangeInputs("groupOpGapSec", "Between two approvals or rejections in WhatsApp (seconds; at most 3 per 10 minutes)", t.groupOpGapSec)}
     <fieldset>
       <legend>Warm-up for a new number</legend>

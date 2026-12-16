@@ -147,11 +147,13 @@ describe("actions", () => {
     expect(body).not.toContain("Ahmed Ali");
   });
 
-  it("approve: calls WhatsApp, moves to APPROVED, the actor comes from the login", async () => {
+  it("approve: waits in the queue, then calls WhatsApp, moves to APPROVED, the actor comes from the login", async () => {
     const { t, id, post } = await withApplication(undefined, {}, "agent");
     const res = await post(`/applications/${id}/action`, { action: "approve", note: "Directory: listed as a junior. Match." });
     expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toBe(`/applications/${id}?done=approve`);
+    expect(res.headers.get("location")).toBe(`/applications/${id}?done=queued`);
+    expect(t.wa.updates).toHaveLength(0); // never instant
+    await t.runDecisions();
     expect(t.wa.updates.at(-1)).toEqual({ groupJid: GROUP, requesterJid: LID, action: "approve" });
     const app = t.repo.getApplication(id)!;
     expect(app).toMatchObject({ state: "APPROVED", decidedBy: "agent", note: "Directory: listed as a junior. Match." });
@@ -194,6 +196,7 @@ describe("actions", () => {
     t.repo.setMeta("agent_may_reject", "1");
     const res = await post(`/applications/${id}/action`, { action: "reject", note: "Not a student.", also_blacklist: "1", send_message: "1", message_text: "go away" });
     expect(res.status).toBe(303);
+    await t.runDecisions();
     expect(t.repo.getApplication(id)).toMatchObject({ state: "REJECTED", decidedBy: "agent" });
     expect(t.repo.listBlacklist()).toHaveLength(0);
     expect(t.queued().some((m) => m.kind === "rejected")).toBe(false);
@@ -206,6 +209,7 @@ describe("actions", () => {
     expect(confirm).toContain('name="send_message" value="1" >'); // off: the group's rejected message is off by default
     expect(confirm).toContain("Your request to join Test Group was not approved.");
     await post(`/applications/${id}/action`, { action: "reject", note: "fake account", also_blacklist: "1" });
+    await t.runDecisions();
     expect(t.repo.getApplication(id)?.state).toBe("REJECTED");
     expect(t.repo.listBlacklist().map((e) => [e.kind, e.value]).sort()).toEqual([
       ["andrew_id", "aali"],
@@ -218,6 +222,7 @@ describe("actions", () => {
   it("reject can send the group's rejection message, edited for this applicant", async () => {
     const { t, id, post } = await withApplication();
     await post(`/applications/${id}/action`, { action: "reject", send_message: "1", message_text: "Sorry, this group is only for current students." });
+    await t.runDecisions();
     expect(t.queued().find((m) => m.kind === "rejected")?.body).toBe("Sorry, this group is only for current students.");
   });
 
@@ -245,8 +250,9 @@ describe("actions", () => {
     const { t, id, post } = await withApplication();
     t.wa.queuedResults.push({ ok: false, gone: false, error: "not-authorized" });
     const res = await post(`/applications/${id}/action`, { action: "approve" });
-    expect(res.status).toBe(502);
-    expect(await res.text()).toContain("WhatsApp refused to approve: not-authorized. Nothing was changed.");
+    expect(res.status).toBe(303);
+    await t.runDecisions();
+    expect(await (await t.web().request(`/applications/${id}`)).text()).toContain("Could not approve in WhatsApp: not-authorized");
     expect(t.repo.getApplication(id)?.state).toBe("NEEDS_REVIEW");
   });
 
@@ -254,14 +260,17 @@ describe("actions", () => {
     const { t, id, post } = await withApplication();
     t.wa.pending = [];
     const res = await post(`/applications/${id}/action`, { action: "approve" });
-    expect(res.status).toBe(409);
-    expect(await res.text()).toContain("no longer exists");
+    expect(res.status).toBe(303);
+    await t.runDecisions();
+    expect(await (await t.web().request(`/applications/${id}`)).text()).toContain("no longer exists");
     expect(t.repo.getApplication(id)?.state).toBe("CANCELLED");
   });
 
   it("refuses actions that the state does not allow", async () => {
     const { t, id, post } = await withApplication();
     await post(`/applications/${id}/action`, { action: "approve" });
+    expect((await post(`/applications/${id}/action`, { action: "reject" })).status).toBe(409); // waiting in the queue
+    await t.runDecisions();
     const res = await post(`/applications/${id}/action`, { action: "reject" });
     expect(res.status).toBe(409);
     expect(t.repo.getApplication(id)?.state).toBe("APPROVED");
@@ -349,6 +358,7 @@ describe("tabs, search and bulk approve", () => {
   it("Done tab with an outcome filter", async () => {
     const { t, id, post } = await withApplication();
     await post(`/applications/${id}/action`, { action: "approve" });
+    await t.runDecisions();
     expect(await (await t.web().request("/?tab=done")).text()).toContain(">Applicant #1</a>");
     expect(await (await t.web().request("/?tab=done&done=APPROVED")).text()).toContain(">Applicant #1</a>");
     expect(await (await t.web().request("/?tab=done&done=REJECTED")).text()).toContain("No applications here.");
@@ -372,13 +382,12 @@ describe("tabs, search and bulk approve", () => {
     const noNote = await web.request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2" });
     expect(noNote.status).toBe(400);
     const res = await web.request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2&note=Directory%20matches" });
-    // WhatsApp's group-operation limit: the first is approved now, the second 30 to 120 s later.
+    // Never instant: both wait a random time, then WhatsApp's limit spaces them 30 to 120 s apart.
     const page = await res.text();
-    expect(page).toContain("Approved 1 of 2.");
-    expect(page).toContain("Waiting in the WhatsApp queue (1)");
-    expect(t.repo.getApplication(2)!.state).toBe("NEEDS_REVIEW");
-    t.advance(2 * 60_000);
-    expect(await t.bot.processGroupOps()).toBe("ran");
+    expect(page).toContain("Decided 2 of 2.");
+    expect(page).toContain("Waiting in the WhatsApp queue (2)");
+    expect(t.repo.getApplication(1)!.state).toBe("NEEDS_REVIEW");
+    await t.runDecisions();
     expect(t.repo.listApplications().map((a) => [a.id, a.state, a.decidedBy]).sort()).toEqual([
       [1, "APPROVED", "agent"],
       [2, "APPROVED", "agent"],

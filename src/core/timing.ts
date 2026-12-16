@@ -39,6 +39,8 @@ export interface Timing {
   readDelaySec: Range;
   /** Seconds between two approvals or rejections in WhatsApp. */
   groupOpGapSec: Range;
+  /** Minutes an approval or rejection waits after it's decided, before it goes to WhatsApp (never instant). */
+  decisionDelayMin: Range;
   /** Openers a day in the first `newNumberDays` days after a new link, and after that. */
   openersPerDayNew: number;
   openersPerDay: number;
@@ -56,6 +58,7 @@ export const SENDING_DEFAULTS: Pick<
   | "morningMin"
   | "readDelaySec"
   | "groupOpGapSec"
+  | "decisionDelayMin"
   | "openersPerDayNew"
   | "openersPerDay"
   | "newNumberDays"
@@ -69,13 +72,14 @@ export const SENDING_DEFAULTS: Pick<
   // A bell curve centred on 30 seconds.
   readDelaySec: { min: 5, max: 55 },
   groupOpGapSec: { min: 30, max: 120 },
+  decisionDelayMin: { min: 20, max: 240 },
   openersPerDayNew: 3,
   openersPerDay: 5,
   newNumberDays: 14,
 };
 
 /** Ranges added after the first version: missing from a form or an old export means the default. */
-const NEWER_RANGES = ["coldGapMin", "warmDelayMin", "releaseColdMin", "openerDelayMin", "morningMin", "readDelaySec", "groupOpGapSec"] as const;
+const NEWER_RANGES = ["coldGapMin", "warmDelayMin", "releaseColdMin", "openerDelayMin", "morningMin", "readDelaySec", "groupOpGapSec", "decisionDelayMin"] as const;
 const NEWER_NUMBERS = ["openersPerDayNew", "openersPerDay", "newNumberDays"] as const;
 
 export const TIMING_LIMITS = {
@@ -94,6 +98,8 @@ export const TIMING_LIMITS = {
   morningMin: { min: 1, max: 600 },
   readDelaySec: { min: 5, max: 120 },
   groupOpGapSec: { min: 10, max: 3600 },
+  // Approvals and rejections are never instant.
+  decisionDelayMin: { min: 1, max: 1440 },
   openersPerDayNew: { min: 0, max: 50 },
   openersPerDay: { min: 0, max: 100 },
   newNumberDays: { min: 0, max: 60 },
@@ -169,9 +175,10 @@ const LABELS: Record<keyof Timing, string> = {
   warmDelayMin: "Delay before a warm message (minutes)",
   releaseColdMin: "First cold message after a pause (minutes)",
   openerDelayMin: "Opener after a join request (minutes)",
-  morningMin: "Opener after the quiet hours end (minutes)",
+  morningMin: "Opener, approval or rejection after the quiet hours end (minutes)",
   readDelaySec: "Read receipts (seconds)",
   groupOpGapSec: "Between approvals and rejections (seconds)",
+  decisionDelayMin: "Approvals and rejections: wait after the decision (minutes)",
   openersPerDayNew: "Openers a day for a new number",
   openersPerDay: "Openers a day",
   newNumberDays: "Days a number counts as new",
@@ -238,6 +245,7 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     morningMin: range("morningMin"),
     readDelaySec: range("readDelaySec"),
     groupOpGapSec: range("groupOpGapSec"),
+    decisionDelayMin: range("decisionDelayMin"),
     openersPerDayNew: newerNum("openersPerDayNew"),
     openersPerDay: newerNum("openersPerDay"),
     newNumberDays: newerNum("newNumberDays"),
@@ -298,6 +306,7 @@ export function advancedTimingChanged(t: Timing, defaults: Timing): boolean {
     !same(t.morningMin, defaults.morningMin) ||
     !same(t.readDelaySec, defaults.readDelaySec) ||
     !same(t.groupOpGapSec, defaults.groupOpGapSec) ||
+    !same(t.decisionDelayMin, defaults.decisionDelayMin) ||
     t.openersPerDayNew !== defaults.openersPerDayNew ||
     t.openersPerDay !== defaults.openersPerDay ||
     t.newNumberDays !== defaults.newNumberDays

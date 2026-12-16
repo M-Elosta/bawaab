@@ -134,12 +134,29 @@ export class Bot {
    * (08:00 to 11:00 by default, never exactly 08:00).
    */
   private openerSendTime(): string {
-    const { repo, settings, config } = this.deps;
+    const { repo, settings } = this.deps;
+    const at = new Date(repo.now().getTime() + pick(settings.timing().openerDelayMin, this.random) * 60_000);
+    return this.outsideQuietHours(at).toISOString();
+  }
+
+  /**
+   * When a decided approval or rejection goes to WhatsApp: a random 20 minutes to
+   * 4 hours after the decision (Gaussian), never instant. If that falls in the
+   * quiet hours, a random time after they end instead, like openers.
+   */
+  decisionSendTime(): Date {
+    const { repo, settings } = this.deps;
+    const minutes = Math.max(1, pick(settings.timing().decisionDelayMin, this.random));
+    return this.outsideQuietHours(new Date(repo.now().getTime() + minutes * 60_000));
+  }
+
+  /** `at`, or if it falls in the quiet hours, a random time after they end (08:00 to 11:00 by default, never exactly 08:00). */
+  private outsideQuietHours(at: Date): Date {
+    const { settings, config } = this.deps;
     const timing = settings.timing();
-    const at = new Date(repo.now().getTime() + pick(timing.openerDelayMin, this.random) * 60_000);
     const quietEnd = quietHoursEnd(at, config.TZ, timing.quietHours);
-    if (!quietEnd) return at.toISOString();
-    return new Date(quietEnd.getTime() + Math.max(1, pick(timing.morningMin, this.random)) * 60_000).toISOString();
+    if (!quietEnd) return at;
+    return new Date(quietEnd.getTime() + Math.max(1, pick(timing.morningMin, this.random)) * 60_000);
   }
 
 
@@ -171,8 +188,9 @@ export class Bot {
           actor: "bot",
           detail: `Blacklisted phone number. Rejected without a message. Source: ${source}.`,
         });
-        // Already decided (REJECTED); only WhatsApp is left. Follows the group-operation limits.
-        await this.groupOp({
+        // Already decided (REJECTED); only WhatsApp is left. Never instant: it waits a
+        // random 20 minutes to 4 hours (never at night), then follows the group-operation limits.
+        this.groupOp({
           applicationId: app.id,
           groupJid: app.groupJid,
           requesterJid: app.requesterJid,
@@ -610,9 +628,11 @@ export class Bot {
 
   // ── Approving and rejecting in WhatsApp ("group operations") ─────────────
   //
-  // WhatsApp limits these: at most 3 per 10 minutes, a random 30 to 120 seconds
-  // apart. One that has to wait goes into the group_ops queue and runs later
-  // (processGroupOps, every 15 seconds); the application keeps its state until then.
+  // None is instant: each decision waits a random 20 minutes to 4 hours (Gaussian,
+  // never in the quiet hours) in the group_ops queue, and processGroupOps (every
+  // 15 seconds) runs it once it's due. WhatsApp limits these too: at most 3 per
+  // 10 minutes, a random 30 to 120 seconds apart. The application keeps its
+  // state until WhatsApp confirms.
 
   /** When the next group operation may run, or undefined if now. Paused sending holds them too. */
   groupOpWaitUntil(): Date | undefined {
@@ -647,9 +667,10 @@ export class Bot {
   }
 
   /**
-   * Approve or reject the WhatsApp request, then move the application to `target`.
-   * If WhatsApp says the request no longer exists, the application becomes CANCELLED.
-   * If the group-operation limits apply, it waits in the queue: the result says `queued`.
+   * Decide to approve or reject the WhatsApp request. It waits in the queue for a
+   * random time first (the result says `queued`, with about when); once WhatsApp
+   * confirms, the application moves to `target`. If WhatsApp says the request no
+   * longer exists, the application becomes CANCELLED.
    */
   async decide(
     applicationId: number,
@@ -680,26 +701,14 @@ export class Bot {
       message: opts.message ?? null,
       notBefore: null,
     };
-    if (!wa.isConnected()) {
-      if (decision === "approve") {
-        return { ok: false, cancelled: false, error: "WhatsApp is not connected right now, so nothing was changed. Try again in a minute." };
-      }
-      // A reject waits and is retried once WhatsApp is back.
-      return this.queueGroupOp(op, new Date(repo.now().getTime() + RETRY_OFFLINE_MS));
-    }
+    // Nothing reaches WhatsApp now, so it doesn't matter whether it's connected:
+    // processGroupOps waits for the connection when the time comes.
     return this.groupOp(op);
   }
 
-  /** Run the operation now if the limits allow, else queue it. */
-  private async groupOp(op: NewGroupOp): Promise<DecisionResult> {
-    const now = this.deps.repo.now().getTime();
-    const hold = this.deps.protection?.allBlockedUntil?.();
-    const wait =
-      this.groupOpWaitUntil() ??
-      (this.deps.protection?.pausedReason() ? new Date(now + 60_000) : undefined) ??
-      (hold && hold.getTime() > now ? hold : undefined);
-    if (wait) return this.queueGroupOp(op, wait);
-    return this.runGroupOp(op);
+  /** Queue a decided operation for a random time later (decisionSendTime). It never runs at once. */
+  private groupOp(op: NewGroupOp): DecisionResult {
+    return this.queueGroupOp(op, this.decisionSendTime());
   }
 
   private queueGroupOp(op: NewGroupOp, at: Date, existingId?: number, error?: string): DecisionResult {
@@ -788,6 +797,12 @@ export class Bot {
     const { repo, wa } = this.deps;
     const op = repo.nextGroupOp();
     if (!op) return repo.pendingGroupOps().length ? "waiting" : "idle";
+    // Never in the quiet hours: one that comes due then (a retry, say) moves to a random time after they end.
+    const now = repo.now();
+    if (quietHoursEnd(now, this.deps.config.TZ, this.deps.settings.timing().quietHours)) {
+      repo.rescheduleGroupOp(op.id, this.outsideQuietHours(now).toISOString());
+      return "waiting";
+    }
     if (this.deps.protection?.pausedReason()) return "paused";
     const hold = this.deps.protection?.allBlockedUntil?.();
     if (hold && hold.getTime() > repo.now().getTime()) return "waiting";

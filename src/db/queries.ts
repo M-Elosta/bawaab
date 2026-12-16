@@ -797,6 +797,11 @@ export class Repo {
     this.db.prepare("UPDATE group_ops SET not_before = ?, last_error = ?, attempts = attempts + 1 WHERE id = ?").run(notBefore, error.slice(0, 500), id);
   }
 
+  /** Move a waiting operation to a later time without counting it as an attempt (the quiet hours). */
+  rescheduleGroupOp(id: number, notBefore: string): void {
+    this.db.prepare("UPDATE group_ops SET not_before = ? WHERE id = ?").run(notBefore, id);
+  }
+
   /** This application's messages still waiting to be sent (not given up on). */
   pendingForApplication(applicationId: number, maxAttempts: number): { kind: OutboxKind; sendAfter: string }[] {
     const rows = this.db

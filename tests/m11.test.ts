@@ -181,6 +181,7 @@ describe("retention and reminders", () => {
     const { t, id } = await reviewing();
     await t.web().request(`/applications/${id}/fields`, { method: "POST", headers: FORM_POST, body: "f_name=X+Y&f_andrew_id=aali&f_grad_year=2027" });
     await t.bot.decide(id, "reject", "REJECTED", { actor: "user", action: "rejected" });
+    await t.runDecisions();
     t.advance(31 * 24 * HOUR);
     expect(t.repo.wipeClosedBefore(new Date(t.clock.now.getTime() - 30 * 24 * HOUR).toISOString())).toBe(1);
     expect(t.repo.listMessages(id)).toEqual([]);
