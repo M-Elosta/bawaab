@@ -338,3 +338,34 @@ describe("P1: catching up after every reconnect", () => {
     expect(t.repo.listApplications()).toHaveLength(1);
   });
 });
+
+describe("P2: the top bar says when the bot is connected but not running", () => {
+  const page = async (t: ReturnType<typeof setup>) => (await t.web().request("/status")).text();
+
+  it("shows Bot running only when nothing is switched off or paused", async () => {
+    const t = setup();
+    expect(await page(t)).toContain('<span class="bot ok" role="status">Bot running</span>');
+  });
+
+  it("shows sending switched off", async () => {
+    const t = setup();
+    t.protection.setSending(false);
+    const html = await page(t);
+    expect(html).not.toContain("Bot running");
+    expect(html).toContain('<span class="bot warn" role="status">Bot connected: sending off</span>');
+  });
+
+  it("shows replies switched off, and both together", async () => {
+    const t = setup();
+    t.settings.setReceiving(false);
+    expect(await page(t)).toContain("Bot connected: replies off");
+    t.protection.setSending(false);
+    expect(await page(t)).toContain("Bot connected: sending off, replies off");
+  });
+
+  it("shows the wait for Start sending after a new link", async () => {
+    const t = setup();
+    t.protection.onNewLink();
+    expect(await page(t)).toContain("Bot connected: waiting for Start sending");
+  });
+});
