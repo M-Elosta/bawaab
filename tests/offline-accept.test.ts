@@ -72,3 +72,26 @@ describe("messages sent while the bot was offline", () => {
     expect(t.repo.listMessages(id).filter((m) => m.direction === "in")).toHaveLength(1);
   });
 });
+
+describe("nothing goes out right after linking", () => {
+  it("sends nothing in the first 20 minutes after a restart, a new link and a connect, whatever arrives", async () => {
+    const t = setup();
+    t.protection.onStart();
+    t.protection.onNewLink();
+    t.protection.onConnected();
+    // A request and a message from before, picked up on connect, plus a new message.
+    t.wa.pending.push({ jid: LID });
+    await t.bot.reconcile();
+    await t.bot.handleText({ fromJid: LID, text: "Hi, I want to join", id: "OFF1" });
+    await t.bot.handleText({ fromJid: "999999999999999@lid", text: "hello?", id: "OFF2" });
+    t.protection.startSending(); // even if Start sending is pressed at once
+    for (let minute = 0; minute < 20; minute++) {
+      await t.outbox.step();
+      await t.bot.processGroupOps();
+      await t.bot.processQuiet();
+      t.advance(60_000);
+    }
+    expect(t.wa.sent).toEqual([]);
+    expect(t.wa.updates).toEqual([]);
+  });
+});
