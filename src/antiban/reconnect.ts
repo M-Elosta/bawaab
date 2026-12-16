@@ -5,7 +5,8 @@
 // Based on the idea of src/reconnectThrottle.ts from
 // baileys-antiban by Kobus Wentzel (MIT License, see THIRD_PARTY_NOTICES). Rewritten as a simple hold:
 // every message waits 15 minutes. No timers, network calls, file reads or
-// environment variables. Pure.
+// environment variables. Pure. The program picks a random hold (20 minutes to an
+// hour by default, on the Timing page) and passes it in; 15 minutes if it doesn't.
 
 export const RECONNECT_HOLD_MS = 15 * 60_000;
 
@@ -18,8 +19,8 @@ export class ReconnectHold {
     this.holdUntil = holdUntil;
   }
 
-  onReconnect(): void {
-    this.holdUntil = Math.max(this.holdUntil ?? 0, this.now() + RECONNECT_HOLD_MS);
+  onReconnect(holdMs: number = RECONNECT_HOLD_MS): void {
+    this.holdUntil = Math.max(this.holdUntil ?? 0, this.now() + Math.max(60_000, holdMs));
   }
 
   /** Messages wait until this time (ms), or undefined if the hold is over. */

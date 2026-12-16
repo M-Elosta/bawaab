@@ -172,10 +172,10 @@ describe("Timing and Status pages", () => {
     const page = await (await t.web().request("/settings/timing")).text();
     expect(page).toContain('name="quietStart" type="time" value="23:00"');
     expect(page).toContain('name="quietEnd" type="time" value="08:00"');
-    expect(page).toContain('name="coldGapMin_min" type="number" min="60" max="1440" value="60"');
+    expect(page).toContain('name="coldGapMin_min" type="number" min="60" max="10080" value="60"');
     expect(page).toContain("Now 1 hour to 3 hours.");
     expect(page).toContain("Now 3 minutes to 20 minutes.");
-    expect(page).toContain('name="releaseColdMin_min" type="number" min="0" max="1440" value="0"');
+    expect(page).toContain('name="releaseColdMin_min" type="number" min="1" max="10080" value="10"');
     const base = {
       replyDeadlineDays: "3", reminderCount: "1", maxPerDay: "60", introDelaySec_min: "20", introDelaySec_max: "90", quietMin_min: "2", quietMin_max: "4",
       gapSec_min: "20", gapSec_max: "90", reminderAfterHours: "24", warmup_enabled: "1", coldGapMin_min: "90", coldGapMin_max: "150", warmDelayMin_min: "2", warmDelayMin_max: "10",
@@ -190,7 +190,7 @@ describe("Timing and Status pages", () => {
 
   it("older saved timing and exports without the new settings get the defaults", () => {
     const r = validateTiming({ introDelaySec_min: "20", introDelaySec_max: "90", quietMin_min: "2", quietMin_max: "4", gapSec_min: "20", gapSec_max: "90", reminderAfterHours: "24", reminderCount: "1", replyDeadlineHours: "72", maxPerDay: "60" });
-    expect(r.ok && r.timing).toMatchObject({ quietHours: QUIET, coldGapMin: { min: 60, max: 180 }, warmDelayMin: { min: 3, max: 20 }, releaseColdMin: { min: 0, max: 180 } });
+    expect(r.ok && r.timing).toMatchObject({ quietHours: QUIET, coldGapMin: { min: 60, max: 180 }, warmDelayMin: { min: 3, max: 20 }, releaseColdMin: { min: 10, max: 180 }, afterConnectMin: { min: 20, max: 60 } });
   });
 
   it("Status says when the quiet hours end and when the next message is due", async () => {

@@ -99,7 +99,7 @@ describe("settings pages for timing and form fields", () => {
     const t = setup();
     const web = t.web("user");
     const page = await (await web.request("/settings/timing")).text();
-    expect(page).toContain('name="quietMin_min" type="number" min="1" max="60" value="2"');
+    expect(page).toContain('name="quietMin_min" type="number" min="1" max="10080" value="2"');
     const bad = await web.request("/settings/timing", { method: "POST", headers: FORM_POST, body: "quietMin_min=5&quietMin_max=3" });
     expect(bad.status).toBe(400);
     expect(await bad.text()).toContain("Timing not saved.");

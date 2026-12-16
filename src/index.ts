@@ -10,6 +10,7 @@ import { AUTH_DIR, DB_PATH, ensureDataDirs } from "./paths.ts";
 import { DailyScheduler } from "./scheduler/daily.ts";
 import { AlertMonitor, postAlert } from "./alerts.ts";
 import { Protection } from "./protection.ts";
+import { pick } from "./core/timing.ts";
 import { Settings } from "./settings.ts";
 import { createApp, startServer } from "./web/server.ts";
 
@@ -72,6 +73,9 @@ protection = new Protection({
     const url = alertSettings.alertUrl();
     if (url) await postAlert(url, text);
   },
+  // How long nothing goes out after linking, reconnecting, restarting or Start sending:
+  // a fresh random wait from the Timing page each time.
+  holdMs: () => pick(settings.timing().afterConnectMin) * 60_000,
 });
 bot = new Bot({ repo, wa, config, settings, logger, protection });
 

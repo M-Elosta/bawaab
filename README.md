@@ -56,7 +56,7 @@ Each morning after Fajr (the dawn prayer, calculated for your location) the bot 
 
 All screenshots use made-up data from the built-in demo (`npm run review-demo`).
 
-**Applications:** tabs for each step, when each applicant replied and how long they have been waiting, search, and bulk approve. Applicants are only ever "Applicant #N" here.
+**Applications:** tabs for each step, when each applicant replied and how long they have been waiting, search, and bulk approve. **Waiting for reply** shows how long is left before each request is closed (it is then rejected after the usual random wait, never right away). **Done** says how each one ended in plain words ("Approved by you", "Auto-rejected: no reply within 3 days", "Cancelled: they withdrew their request themselves"), and tags the ones the bot rejected by itself and the blacklist ones. Applicants are only ever "Applicant #N" here.
 
 ![Applications list](docs/images/dashboard-overview.png)
 
@@ -165,15 +165,16 @@ Read this before you deploy.
 
 ## Protection against bans
 
-Bawwab writes to as few strangers as possible, slowly and in a human way, watches for WhatsApp's warning signs, and stops by itself when they appear. Nothing ever goes out in a burst. Everything below has a default; the timings are on **Settings > Timing** (under **Show advanced settings**).
+Bawwab writes to as few strangers as possible, slowly and in a human way, watches for WhatsApp's warning signs, and stops by itself when they appear. Nothing ever goes out in a burst. Everything below has a default; the timings are on **Settings > Timing**, all on one page. Each is a range in minutes or seconds, and big values are fine (600 minutes is 10 hours). No wait can be set to zero, so nothing ever goes out right away.
 
 - **The applicant first:** after a join request, the bot waits for them to write. The group page has a ready line for the group link and description ("To join: send a join request, then message +974... (wa.me link)"), so most people write first. Someone who writes without a join request gets one reply, once, asking them to send it; a request from them within 7 days counts as a reply.
 - **One short opener as backup:** if they haven't written 30 minutes to 3 hours after the request, one short opener, never the form and never a second message. A request at night gets its opener between 08:00 and 11:00. Long messages (the intro with the form) only go to people who replied. People who never reply are rejected at the deadline without a message.
 - **Openers a day:** at most 3 a day for the first 14 days after a phone is linked, then 5. Extra ones wait for the next day. If fewer than 30% of the last 10 openers got a reply, openers pause for 24 hours (with an alert).
 - **Quiet hours:** no messages of any kind between 23:00 and 08:00. A reply held by the night goes at its own random time between 08:00 and 11:00, not all at 08:00.
-- **No bursts, ever:** cold messages (openers) are 1 to 3 hours apart; replies 3 to 20 minutes apart. Whenever sending starts again (after the quiet hours, a pause, a lock, the hold after a restart, or Start sending), the first cold message goes at a random time in the next 3 hours, and nothing that waited goes out together. A message that has waited over an hour gets a fresh delay.
+- **No bursts, ever:** cold messages (openers) are 1 to 3 hours apart; replies 3 to 20 minutes apart. Whenever sending starts again (after the quiet hours, a pause, a lock, the hold after a restart, or Start sending), the first cold message goes at a random time 10 minutes to 3 hours later, each approval or rejection that waited gets its own random time in that range, and nothing that waited goes out together. A message that has waited over an hour gets a fresh delay.
 - **After linking or a logout:** sending stays paused until you press **Start sending** on the Status page, which lists every waiting message and about when it would go. At every start, intros and reminders still queued from before are cancelled (the history says so) and those applicants move into this flow.
-- **After every connect or restart:** nothing goes out for 15 minutes, replies included.
+- **After every link, connect or restart, and after Start sending:** nothing goes out for a random 20 to 60 minutes, replies, approvals and rejections included. Then each still waits its own random time.
+- **Switches on the Status page (owner only):** **Send messages** off holds everything that goes to WhatsApp (messages, approvals, rejections), and nothing is lost; turned back on, nothing goes out for the usual 20 to 60 minutes, then one by one. **Reply to messages and requests** off keeps new messages and join requests without reading or answering them, and nobody's 3 days run meanwhile; turned back on, each is handled in order with the usual random waits.
 - **Bell-curve timing:** every random delay is picked on a bell curve, so most land near the middle of their range, like a person's.
 - **Typing and reading:** before each message the bot shows "typing..." for about as long as a person would take to type it, and it marks an applicant's message as read after about 30 seconds, never instantly (and not at night).
 - **Intro versions:** each group can have up to 3 versions of the intro; each applicant gets one at random.
@@ -271,7 +272,7 @@ After a new link, sending stays paused: check the waiting messages on the **Stat
 
 Go to **Settings > Groups**. Screened groups are listed first; find the others with the search box (tick "Only groups where the bot is admin" to narrow it down). Groups with no name show "(no name)" and the last 4 characters of their ID. Switch on each group to screen; all others are ignored. "Switch on" only works once the bot is an admin and "Approve new participants" is on; otherwise the page says what's missing.
 
-**Edit messages and form** sets, per group, the name used in messages, the intro and "received" messages, the openers and the form fields, with the other messages under **More messages**. It also has the line to post with the group link and in the group description. **Settings > Timing** sets when requests close and the daily message cap; the rest is under **Show advanced settings**. The **Status** page warns you if anything about a group is wrong.
+**Edit messages and form** sets, per group, the name used in messages, the intro and "received" messages, the openers and the form fields, with the other messages under **More messages**. It also has the line to post with the group link and in the group description. **Settings > Timing** sets when requests close, the daily message cap and every wait, all on one page. The **Status** page warns you if anything about a group is wrong.
 
 ### 8. Try it
 

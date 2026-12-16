@@ -41,6 +41,8 @@ export interface Timing {
   groupOpGapSec: Range;
   /** Minutes an approval or rejection waits after it's decided, before it goes to WhatsApp (never instant). */
   decisionDelayMin: Range;
+  /** Minutes nothing goes out after linking, reconnecting or restarting, and after Start sending or turning sending back on. */
+  afterConnectMin: Range;
   /** Openers a day in the first `newNumberDays` days after a new link, and after that. */
   openersPerDayNew: number;
   openersPerDay: number;
@@ -59,6 +61,7 @@ export const SENDING_DEFAULTS: Pick<
   | "readDelaySec"
   | "groupOpGapSec"
   | "decisionDelayMin"
+  | "afterConnectMin"
   | "openersPerDayNew"
   | "openersPerDay"
   | "newNumberDays"
@@ -66,44 +69,51 @@ export const SENDING_DEFAULTS: Pick<
   quietHours: { start: "23:00", end: "08:00" },
   coldGapMin: { min: 60, max: 180 },
   warmDelayMin: { min: 3, max: 20 },
-  releaseColdMin: { min: 0, max: 180 },
+  // Never right away: at least 10 minutes after sending starts again.
+  releaseColdMin: { min: 10, max: 180 },
   openerDelayMin: { min: 30, max: 180 },
   morningMin: { min: 5, max: 180 },
   // A bell curve centred on 30 seconds.
   readDelaySec: { min: 5, max: 55 },
   groupOpGapSec: { min: 30, max: 120 },
   decisionDelayMin: { min: 20, max: 240 },
+  // After a link, a reconnect or a restart: nothing at all for 20 minutes to an hour.
+  afterConnectMin: { min: 20, max: 60 },
   openersPerDayNew: 3,
   openersPerDay: 5,
   newNumberDays: 14,
 };
 
 /** Ranges added after the first version: missing from a form or an old export means the default. */
-const NEWER_RANGES = ["coldGapMin", "warmDelayMin", "releaseColdMin", "openerDelayMin", "morningMin", "readDelaySec", "groupOpGapSec", "decisionDelayMin"] as const;
+const NEWER_RANGES = ["coldGapMin", "warmDelayMin", "releaseColdMin", "openerDelayMin", "morningMin", "readDelaySec", "groupOpGapSec", "decisionDelayMin", "afterConnectMin"] as const;
 const NEWER_NUMBERS = ["openersPerDayNew", "openersPerDay", "newNumberDays"] as const;
 
+// Big values are fine (many minutes or hours, in the same unit). No random wait
+// can be zero: every delay that decides when something goes out starts at 1 or more.
 export const TIMING_LIMITS = {
   introDelaySec: { min: 0, max: 3600 },
-  quietMin: { min: 1, max: 60 },
-  gapSec: { min: 5, max: 3600 },
+  quietMin: { min: 1, max: 10080 },
+  gapSec: { min: 5, max: 86400 },
   reminderAfterHours: { min: 1, max: 168 },
   reminderCount: { min: 0, max: 3 },
   replyDeadlineHours: { min: 6, max: 720 },
   maxPerDay: { min: 1, max: 1000 },
   // Cold messages (to people who haven't written) are always at least an hour apart.
-  coldGapMin: { min: 60, max: 1440 },
-  releaseColdMin: { min: 0, max: 1440 },
-  openerDelayMin: { min: 0, max: 1440 },
+  coldGapMin: { min: 60, max: 10080 },
+  releaseColdMin: { min: 1, max: 10080 },
+  openerDelayMin: { min: 1, max: 10080 },
   // Never exactly when the quiet hours end.
-  morningMin: { min: 1, max: 600 },
-  readDelaySec: { min: 5, max: 120 },
-  groupOpGapSec: { min: 10, max: 3600 },
+  morningMin: { min: 1, max: 1440 },
+  readDelaySec: { min: 5, max: 3600 },
+  groupOpGapSec: { min: 10, max: 86400 },
   // Approvals and rejections are never instant.
-  decisionDelayMin: { min: 1, max: 1440 },
+  decisionDelayMin: { min: 1, max: 10080 },
+  // Never right away after a link, a reconnect or a restart.
+  afterConnectMin: { min: 1, max: 10080 },
   openersPerDayNew: { min: 0, max: 50 },
   openersPerDay: { min: 0, max: 100 },
   newNumberDays: { min: 0, max: 60 },
-  warmDelayMin: { min: 0, max: 240 },
+  warmDelayMin: { min: 1, max: 10080 },
 } as const;
 
 /**
@@ -179,6 +189,7 @@ const LABELS: Record<keyof Timing, string> = {
   readDelaySec: "Read receipts (seconds)",
   groupOpGapSec: "Between approvals and rejections (seconds)",
   decisionDelayMin: "Approvals and rejections: wait after the decision (minutes)",
+  afterConnectMin: "Nothing goes out after linking, reconnecting or restarting (minutes)",
   openersPerDayNew: "Openers a day for a new number",
   openersPerDay: "Openers a day",
   newNumberDays: "Days a number counts as new",
@@ -246,6 +257,7 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     readDelaySec: range("readDelaySec"),
     groupOpGapSec: range("groupOpGapSec"),
     decisionDelayMin: range("decisionDelayMin"),
+    afterConnectMin: range("afterConnectMin"),
     openersPerDayNew: newerNum("openersPerDayNew"),
     openersPerDay: newerNum("openersPerDay"),
     newNumberDays: newerNum("newNumberDays"),
@@ -270,6 +282,15 @@ export function parseStoredTiming(json: string | undefined, defaults: Timing): T
     for (const k of NEWER_NUMBERS) flat[k] = String(merged[k]);
     // Saved before cold messages had to be at least an hour apart: use at least an hour
     // (the saved value itself is left as it is).
+    // Saved before a wait could not be zero (or below a newer minimum): raise it to the
+    // minimum, so the rest of the saved timing is kept instead of falling back to the defaults.
+    for (const k of ["quietMin", "gapSec", ...NEWER_RANGES] as const) {
+      const lim = TIMING_LIMITS[k];
+      for (const end of ["min", "max"] as const) {
+        const v = Number(flat[`${k}_${end}`]);
+        if (Number.isFinite(v) && v < lim.min) flat[`${k}_${end}`] = String(lim.min);
+      }
+    }
     const coldMin = Number(flat.coldGapMin_min);
     const coldMax = Number(flat.coldGapMin_max);
     if (Number.isFinite(coldMin) && coldMin < TIMING_LIMITS.coldGapMin.min) flat.coldGapMin_min = String(TIMING_LIMITS.coldGapMin.min);
@@ -307,6 +328,7 @@ export function advancedTimingChanged(t: Timing, defaults: Timing): boolean {
     !same(t.readDelaySec, defaults.readDelaySec) ||
     !same(t.groupOpGapSec, defaults.groupOpGapSec) ||
     !same(t.decisionDelayMin, defaults.decisionDelayMin) ||
+    !same(t.afterConnectMin, defaults.afterConnectMin) ||
     t.openersPerDayNew !== defaults.openersPerDayNew ||
     t.openersPerDay !== defaults.openersPerDay ||
     t.newNumberDays !== defaults.newNumberDays

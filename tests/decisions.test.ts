@@ -117,12 +117,12 @@ describe("the wait on the Timing page", () => {
   it("is shown, editable, at least a minute, and older saved timing gets the default", async () => {
     const t = setup();
     const page = await (await t.web().request("/settings/timing")).text();
-    expect(page).toContain('name="decisionDelayMin_min" type="number" min="1" max="1440" value="20"');
-    expect(page).toContain('name="decisionDelayMin_max" type="number" min="1" max="1440" value="240"');
+    expect(page).toContain('name="decisionDelayMin_min" type="number" min="1" max="10080" value="20"');
+    expect(page).toContain('name="decisionDelayMin_max" type="number" min="1" max="10080" value="240"');
     const base = { replyDeadlineDays: "3", maxPerDay: "60", quietMin_min: "2", quietMin_max: "4", gapSec_min: "20", gapSec_max: "90", warmup_enabled: "1" };
     const instant = new URLSearchParams({ ...base, decisionDelayMin_min: "0", decisionDelayMin_max: "0" });
     const refused = await t.web().request("/settings/timing", { method: "POST", headers: SAME, body: instant.toString() });
-    expect(await refused.text()).toContain("must be between 1 and 1440");
+    expect(await refused.text()).toContain("must be between 1 and 10080");
     const custom = new URLSearchParams({ ...base, decisionDelayMin_min: "30", decisionDelayMin_max: "60" });
     expect((await t.web().request("/settings/timing", { method: "POST", headers: SAME, body: custom.toString() })).status).toBe(303);
     expect(t.settings.timing().decisionDelayMin).toEqual({ min: 30, max: 60 });

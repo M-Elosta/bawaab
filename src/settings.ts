@@ -2,6 +2,7 @@
 // .env values are only first-run defaults: once something is saved in the
 // dashboard, the database wins.
 import type { Config } from "./config.ts";
+import type { OffPeriod } from "./core/deadlines.ts";
 import { parseStoredTiming, SENDING_DEFAULTS, type Timing } from "./core/timing.ts";
 import { warmupCap, warmupDay } from "./core/warmup.ts";
 import type { Repo } from "./db/queries.ts";
@@ -20,7 +21,16 @@ export interface BotSettings {
   notifyAdminOnReview?(): boolean;
   /** Today's daily message cap (lower during warm-up). */
   dailyCap?(): number;
+  /** "Reply to messages and requests" switched off on the Status page. */
+  receivingOff?(): boolean;
+  /** When replies were switched off (the deadline clock stops then). */
+  receiveOffPeriods?(): OffPeriod[];
+  setReceiving?(on: boolean): boolean;
 }
+
+const RECEIVE_OFF_KEY = "receiving_off_periods";
+/** Periods older than this no longer matter to any deadline. */
+const KEEP_OFF_PERIODS_MS = 60 * 24 * 3_600_000;
 
 export class Settings implements BotSettings {
   private readonly repo: Repo;
@@ -82,6 +92,42 @@ export class Settings implements BotSettings {
   dailyCap(): number {
     const normal = this.timing().maxPerDay;
     return this.warmupEnabled() ? warmupCap(normal, this.repo.getMeta("warmup_started_at"), this.repo.now()) : normal;
+  }
+
+  // ── "Reply to messages and requests" switch ──
+
+  /** The times replies were off, oldest first; the last one has no end while it's still off. */
+  receiveOffPeriods(): OffPeriod[] {
+    try {
+      const v = JSON.parse(this.repo.getMeta(RECEIVE_OFF_KEY) ?? "[]") as OffPeriod[];
+      return Array.isArray(v) ? v.filter((p) => typeof p.from === "number") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  receivingOff(): boolean {
+    const last = this.receiveOffPeriods().at(-1);
+    return !!last && last.to === undefined;
+  }
+
+  /** Since when replies are off (ISO), or undefined. */
+  receivingOffSince(): string | undefined {
+    const last = this.receiveOffPeriods().at(-1);
+    return last && last.to === undefined ? new Date(last.from).toISOString() : undefined;
+  }
+
+  /** Switch replies off (starts a period) or on (ends it). Returns whether anything changed. */
+  setReceiving(on: boolean): boolean {
+    const now = this.repo.now().getTime();
+    const periods = this.receiveOffPeriods().filter((p) => p.to === undefined || now - p.to < KEEP_OFF_PERIODS_MS);
+    const last = periods.at(-1);
+    const off = !!last && last.to === undefined;
+    if (on === !off) return false;
+    if (on) last!.to = now;
+    else periods.push({ from: now });
+    this.repo.setMeta(RECEIVE_OFF_KEY, JSON.stringify(periods));
+    return true;
   }
 
   // ── Alerts ──

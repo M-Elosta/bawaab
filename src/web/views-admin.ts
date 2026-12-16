@@ -90,21 +90,57 @@ export interface StatusData {
   openers?: { sentToday: number; cap: number; replyRate: number | undefined; pausedUntil: string | undefined } | undefined;
   /** Every waiting message: what, to whom (an applicant number, never their text), and about when (ISO). */
   waitingList?: { kind: string; to: string; cold: boolean; at: string | undefined }[] | undefined;
+  /** The two switches: Send messages, and Reply to messages and requests. */
+  switches?: SwitchesData | undefined;
   notice?: string | undefined;
   error?: string | undefined;
+}
+
+export interface SwitchesData {
+  sendingOff: boolean;
+  /** When replies were switched off (ISO), if they are. */
+  receivingOffSince?: string | undefined;
+  /** Messages and join requests kept while replies are off. */
+  held: number;
+  /** The random wait after Start sending or turning sending back on (minutes). */
+  afterConnectMin?: { min: number; max: number } | undefined;
+}
+
+/** The two on/off switches at the top of Status. Only the user can flip them. */
+function switchesSection(ctx: PageContext, s: SwitchesData | undefined): Html {
+  if (!s) return html``;
+  const wait = s.afterConnectMin ? `a random ${s.afterConnectMin.min} to ${s.afterConnectMin.max} minutes` : "a while";
+  const receivingOff = s.receivingOffSince !== undefined;
+  const form = (action: string, on: boolean, label: string) =>
+    ctx.role === "user" ? html`<form method="post" action="${action}"><input type="hidden" name="on" value="${on ? "1" : "0"}"><button type="submit">${label}</button></form>` : "";
+  return html`<h2>Switches</h2>
+<dl class="fields">
+  <dt>Send messages</dt>
+  <dd><strong>${s.sendingOff ? "Off" : "On"}</strong>. ${
+    s.sendingOff
+      ? `Nothing goes to WhatsApp: messages, approvals and rejections all wait, and nothing is lost. When it's turned back on, nothing goes out for ${wait}, then one by one.`
+      : "Messages, approvals and rejections go out with their usual random waits."
+  } ${s.sendingOff ? form("/status/sending", true, "Turn sending on") : form("/status/sending", false, "Turn sending off")}</dd>
+  <dt>Reply to messages and requests</dt>
+  <dd><strong>${receivingOff ? "Off" : "On"}</strong>. ${
+    receivingOff
+      ? html`Since ${formatLocal(s.receivingOffSince, ctx.tz)}. New messages and join requests are kept, not read and not answered (${s.held} kept so far). Nobody's 3 days run while this is off. When it's turned back on, each one is handled in order with the usual random waits, never all at once.`
+      : "New messages and join requests are read and answered as usual."
+  } ${receivingOff ? form("/status/receiving", true, "Turn replies on") : form("/status/receiving", false, "Turn replies off")}</dd>
+</dl>`;
 }
 
 const RISK_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", critical: "Critical" };
 
 /** After a new link or a logout: sending waits for "Start sending". */
-function gateSection(ctx: PageContext, p: ProtectionStatus | undefined): Html {
+function gateSection(ctx: PageContext, p: ProtectionStatus | undefined, afterConnectMin?: { min: number; max: number }): Html {
   if (!p?.gate) return html``;
   return html`<p class="warning" role="alert"><strong>Sending paused until you press Start sending.</strong> ${
     p.gate.reason === "new_link" ? "A phone was linked" : "WhatsApp logged the bot out"
   } at ${formatLocal(p.gate.since, ctx.tz)}. Nothing goes out (messages, approvals, rejections) until then. Check the waiting messages below first.</p>
 ${
   ctx.role === "user"
-    ? html`<form method="post" action="/status/start"><button type="submit">Start sending</button> <small>Nothing goes out for 15 minutes after you press it; then messages go out slowly, one by one.</small></form>`
+    ? html`<form method="post" action="/status/start"><button type="submit">Start sending</button> <small>Nothing goes out for ${afterConnectMin ? `a random ${afterConnectMin.min} to ${afterConnectMin.max} minutes` : "a while"} after you press it, then messages go out slowly, one by one.</small></form>`
     : ""
 }`;
 }
@@ -168,6 +204,7 @@ export function statusPage(ctx: PageContext, d: StatusData): Html {
     ctx,
     html`<h1>Status</h1>
 ${message(d.notice, d.error)}
+${switchesSection(ctx, d.switches)}
 <h2>WhatsApp</h2>
 <dl class="fields">
   <dt>State</dt><dd>${LINK_STATE_LABELS[d.link.state]} since ${formatLocal(d.link.since, ctx.tz)}</dd>
@@ -201,7 +238,7 @@ ${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}`;
 ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are screened</a></p>` : ""}
 
 <h2>Outbox</h2>
-${gateSection(ctx, d.protection)}
+${gateSection(ctx, d.protection, d.switches?.afterConnectMin)}
 <dl class="fields">
   ${d.outbox.quietUntil ? html`<dt>Quiet hours</dt><dd>Quiet hours until ${formatClock(d.outbox.quietUntil, ctx.tz)}</dd>` : ""}
   <dt>Messages waiting</dt><dd>${d.outbox.waiting}</dd>
@@ -452,12 +489,21 @@ ${
 }
 
 /** 180 -> "3 hours", 90 -> "1 hour 30 minutes", 10 -> "10 minutes". */
+const part = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 export function formatMinutes(total: number): string {
-  const h = Math.floor(total / 60);
+  const d = Math.floor(total / 1440);
+  const h = Math.floor((total % 1440) / 60);
   const m = total % 60;
-  const part = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  if (h === 0) return part(m, "minute");
-  return m === 0 ? part(h, "hour") : `${part(h, "hour")} ${part(m, "minute")}`;
+  const parts = [d ? part(d, "day") : "", h ? part(h, "hour") : "", m ? part(m, "minute") : ""].filter(Boolean);
+  return parts.length ? parts.join(" ") : part(0, "minute");
+}
+
+/** Seconds as people say them: "45 seconds", "2 minutes 30 seconds", "1 hour". */
+export function formatSeconds(total: number): string {
+  if (total < 60) return part(total, "second");
+  const s = total % 60;
+  return s ? `${formatMinutes(Math.floor(total / 60))} ${part(s, "second")}` : formatMinutes(total / 60);
 }
 
 function rangeInputs(
@@ -472,7 +518,8 @@ function rangeInputs(
     | "morningMin"
     | "readDelaySec"
     | "groupOpGapSec"
-    | "decisionDelayMin",
+    | "decisionDelayMin"
+    | "afterConnectMin",
   label: string, r: { min: number; max: number }): Html {
   const lim = TIMING_LIMITS[key];
   return html`<fieldset>
@@ -511,9 +558,11 @@ export function timingPage(
   ${t.replyDeadlineHours !== days * 24 ? html`<p><small>Now ${t.replyDeadlineHours} hours. Saving sets it to whole days.</small></p>` : ""}
   <p><small>No reminders: someone who hasn't written gets one short opener, never a second message.</small></p>
   <p class="sentence">Send at most ${numberInput("maxPerDay", t.maxPerDay, TIMING_LIMITS.maxPerDay, "Most messages sent a day")} messages a day</p>
-  <details>
-    <summary>Show advanced settings ${d.advancedChanged ? html`<span class="tag">Advanced settings: changed</span>` : ""}</summary>
-    <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
+  <details open>
+    <summary>All timing settings ${d.advancedChanged ? html`<span class="tag">Changed from the defaults</span>` : ""}</summary>
+    <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated. No wait is ever zero. Big numbers are fine: 600 minutes is 10 hours, 2880 minutes is 2 days.</small></p>
+    ${rangeInputs("afterConnectMin", "After linking a phone, reconnecting, restarting, Start sending or turning sending back on: nothing goes out for (minutes)", t.afterConnectMin)}
+    <p><small>Now ${formatMinutes(t.afterConnectMin.min)} to ${formatMinutes(t.afterConnectMin.max)}. Then the first message waits a little more (see "When sending starts again" below), and the rest go one by one.</small></p>
     ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
     <p><small>Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</small></p>
     ${rangeInputs("morningMin", "Opener, reply, approval or rejection that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
@@ -529,7 +578,9 @@ export function timingPage(
       <p><small>Extra ones wait for the next day. If fewer than 30% of the last 10 openers get a reply, openers pause for 24 hours.</small></p>
     </fieldset>
     ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
+    <p><small>Now ${formatMinutes(t.quietMin.min)} to ${formatMinutes(t.quietMin.max)}.</small></p>
     ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
+    <p><small>Now ${formatSeconds(t.gapSec.min)} to ${formatSeconds(t.gapSec.max)}.</small></p>
     <p><small>Every delay is picked on a bell curve: most picks land near the middle of the range, never outside it.</small></p>
     <fieldset>
       <legend>Quiet hours: no messages of any kind between these times</legend>
@@ -543,12 +594,14 @@ export function timingPage(
     <p><small>Now ${formatMinutes(t.coldGapMin.min)} to ${formatMinutes(t.coldGapMin.max)}.</small></p>
     ${rangeInputs("warmDelayMin", "Delay before a warm message: replies to someone who wrote to the bot, like \"received\" and your messages from the dashboard (minutes)", t.warmDelayMin)}
     <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones, and never closer than this to each other.</small></p>
-    ${rangeInputs("releaseColdMin", "When sending starts again after any pause (quiet hours, Start sending, a hold or lock ending): the first cold message goes this many minutes later (minutes)", t.releaseColdMin)}
-    <p><small>Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together.</small></p>
+    ${rangeInputs("releaseColdMin", "When sending starts again after any pause (quiet hours, Start sending, a hold or lock ending): the first cold message, and each approval or rejection that waited, goes this many minutes later (minutes)", t.releaseColdMin)}
+    <p><small>Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together, and never right away.</small></p>
     ${rangeInputs("readDelaySec", "Mark an applicant's message as read after (seconds)", t.readDelaySec)}
+    <p><small>Now ${formatSeconds(t.readDelaySec.min)} to ${formatSeconds(t.readDelaySec.max)}.</small></p>
     ${rangeInputs("decisionDelayMin", "Approvals and rejections (blacklist ones too): wait after the decision before WhatsApp is told (minutes)", t.decisionDelayMin)}
     <p><small>Now ${formatMinutes(t.decisionDelayMin.min)} to ${formatMinutes(t.decisionDelayMin.max)}. Never instant, and never in the quiet hours.</small></p>
     ${rangeInputs("groupOpGapSec", "Between two approvals or rejections in WhatsApp (seconds; at most 3 per 10 minutes)", t.groupOpGapSec)}
+    <p><small>Now ${formatSeconds(t.groupOpGapSec.min)} to ${formatSeconds(t.groupOpGapSec.max)}.</small></p>
     <fieldset>
       <legend>Warm-up for a new number</legend>
       <p>${d.warmup.day ? `Warming up: day ${d.warmup.day} of 14, today's cap is ${d.warmup.cap} messages.` : "Not warming up now."}</p>

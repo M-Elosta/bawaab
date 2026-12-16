@@ -64,11 +64,15 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
   // 4. The deadline. Never wrote: reject in WhatsApp, state EXPIRED, no message
   //    (through the group-operation queue). Wrote, but never answered the intro with
   //    the form: a person decides (Needs review). Only for enabled groups.
+  //    While replies are switched off, nobody is closed, and that time doesn't count
+  //    toward anyone's deadline.
   let expired = 0;
-  for (const app of repo.listApplications("WAITING_REPLY")) {
+  const receivingOff = deps.settings.receivingOff?.() ?? false;
+  const off = deps.settings.receiveOffPeriods?.() ?? [];
+  for (const app of receivingOff ? [] : repo.listApplications("WAITING_REPLY")) {
     if (!enabled(app.groupJid)) continue;
     const deadline = timing.replyDeadlineHours;
-    if (isExpired(app, now, deadline)) {
+    if (isExpired(app, now, deadline, off)) {
       const result = await bot.decide(app.id, "reject", "EXPIRED", {
         actor: "bot",
         action: "expired",
@@ -79,7 +83,7 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
       continue;
     }
     const lastIn = repo.listMessages(app.id).filter((m) => m.direction === "in").at(-1)?.at;
-    if (isFormUnanswered(app, lastIn, now, deadline)) await bot.formUnanswered(app);
+    if (isFormUnanswered(app, lastIn, now, deadline, off)) await bot.formUnanswered(app);
   }
 
   // 5. Retention: wipe personal fields of old closed applications.

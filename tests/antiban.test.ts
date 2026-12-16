@@ -174,10 +174,10 @@ describe("reach-out lock (463)", () => {
     const status = await (await t.web().request("/status")).text();
     expect(status).toContain("New contacts blocked until 2026-12-10 12:40");
     t.setNow(new Date(endsAt.getTime() + 10 * MIN).toISOString());
-    // The lock is over: the first cold message goes at a random time in the next 3 hours (90 minutes at random 0.5).
+    // The lock is over: the first cold message goes 10 minutes to 3 hours later, never right away (95 minutes at random 0.5).
     expect(await t.outbox.step()).toBe("waiting");
-    expect(t.outbox.nextDueAt()?.getTime()).toBe(endsAt.getTime() + 10 * MIN + 90 * MIN);
-    t.advance(90 * MIN);
+    expect(t.outbox.nextDueAt()?.getTime()).toBe(endsAt.getTime() + 10 * MIN + 95 * MIN);
+    t.advance(95 * MIN);
     expect(await t.outbox.step()).toBe("sent");
     expect(t.wa.sent[1]?.to).toBe("1@lid");
   });
@@ -343,6 +343,9 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
     t.advance(10 * MIN);
     expect(await t.bot.processGroupOps()).toBe("paused");
     expect(t.protection.resume()).toEqual({ ok: true }); // the score decayed below 40
+    // Not right away after the pause: a fresh random wait (95 minutes at random 0.5).
+    expect(await t.bot.processGroupOps()).toBe("waiting");
+    t.advance(95 * MIN);
     expect(await t.bot.processGroupOps()).toBe("ran");
     expect(t.repo.getApplication(1)!.state).toBe("APPROVED");
   });

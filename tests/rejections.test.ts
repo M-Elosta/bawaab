@@ -83,6 +83,9 @@ describe("rejects wait and are retried", () => {
     toDue(t);
     expect(await t.bot.processGroupOps()).toBe("offline");
     t.wa.connected = true;
+    // Back online: still not right away (95 minutes at random 0.5).
+    expect(await t.bot.processGroupOps()).toBe("waiting");
+    t.advance(95 * MIN);
     expect(await t.bot.processGroupOps()).toBe("ran");
     expect(t.repo.getApplication(id)!.state).toBe("REJECTED");
     expect(await history(t, id)).toContain("Rejected in WhatsApp");

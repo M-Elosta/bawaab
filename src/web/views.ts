@@ -9,6 +9,7 @@ import type { BlacklistEntry } from "../core/blacklist.ts";
 import { ACTOR_LABELS, isOpen, STATE_LABELS, STATES, type DashboardAction, type Role, type State } from "../core/states.ts";
 import type { HistoryLine } from "../core/history.ts";
 import { formatLocal } from "../core/time.ts";
+import { DONE_FILTER_LABELS, type Ending } from "../core/outcome.ts";
 import type { FormField } from "../core/form.ts";
 import { WIPED, type AppEvent, type Application, type FieldEdit, type StoredMessage } from "../db/queries.ts";
 
@@ -245,6 +246,10 @@ export function homePage(
     counts: Record<State, number>;
     applications: Application[];
     canBulkApprove: boolean;
+    /** Done list: how each one ended, in plain words. */
+    endings?: ReadonlyMap<number, Ending> | undefined;
+    /** Waiting for reply: how long until each is closed. */
+    timeLeft?: ReadonlyMap<number, string> | undefined;
   },
 ): Html {
   const groupName = (jid: string) => data.groups.find((g) => g.jid === jid)?.name ?? jid;
@@ -257,6 +262,7 @@ export function homePage(
   const count = (t: Tab) => TABS[t].states.reduce((n, s) => n + data.counts[s], 0);
   const bulk = data.tab === "review" && data.canBulkApprove && data.applications.length > 0;
   const done = data.tab === "done";
+  const waiting = data.tab === "waiting";
   return layout(
     `${TABS[data.tab].label} applications`,
     ctx,
@@ -284,7 +290,7 @@ export function homePage(
       ? html`<label for="done">Outcome</label>
   <select id="done" name="done">
     <option value="">All</option>
-    ${DONE_STATES.map((s) => html`<option value="${s}" ${s === data.doneState ? html`selected` : ""}>${STATE_LABELS[s]}</option>`)}
+    ${DONE_STATES.map((s) => html`<option value="${s}" ${s === data.doneState ? html`selected` : ""}>${DONE_FILTER_LABELS[s]}</option>`)}
   </select>`
       : ""
   }
@@ -301,7 +307,7 @@ ${
     ${bulk ? html`<th scope="col">Select</th>` : ""}
     <th scope="col">Applicant</th><th scope="col">Group</th><th scope="col">Phone</th><th scope="col">Requested</th><th scope="col">Replied</th>
     <th scope="col">${done ? "Decided" : "Waiting since"}</th>
-    ${done ? html`<th scope="col">Outcome</th>` : data.tab === "human" ? html`<th scope="col">Reason</th>` : ""}
+    ${done ? html`<th scope="col">How it ended</th>` : data.tab === "human" ? html`<th scope="col">Reason</th>` : waiting ? html`<th scope="col">Time left before it's closed</th>` : ""}
   </tr></thead>
   <tbody>${data.applications.map(
     (a) => html`<tr>
@@ -312,13 +318,21 @@ ${
     <td>${formatLocal(a.requestedAt, ctx.tz)}</td>
     <td>${a.repliedAt ? formatLocal(a.repliedAt, ctx.tz) : "No"}</td>
     <td>${formatLocal(done ? (a.decidedAt ?? a.stateSince) : a.stateSince, ctx.tz)}</td>
-    ${done ? html`<td>${STATE_LABELS[a.state]}</td>` : data.tab === "human" ? html`<td dir="auto">${a.humanReason ?? ""}</td>` : ""}
+    ${done ? endingCell(data.endings?.get(a.id), a) : data.tab === "human" ? html`<td dir="auto">${a.humanReason ?? ""}</td>` : waiting ? html`<td>${data.timeLeft?.get(a.id) ?? ""}</td>` : ""}
   </tr>`,
   )}</tbody>
 </table></div>
+${done ? html`<p><small><strong>Auto-rejected</strong>: the bot did it by itself (blacklist, or no reply in time). <strong>Cancelled</strong>: nobody in the dashboard decided it; they withdrew, or an admin handled it inside WhatsApp.</small></p>` : ""}
+${waiting ? html`<p><small>When the time is up, the request is closed at the next morning check (after Fajr), and WhatsApp is told after the usual random wait, never right away. Time while replies are switched off doesn't count.</small></p>` : ""}
 ${bulk ? html`<p><button type="submit">Approve the selected applicants</button> <small>Opens a confirmation page.</small></p></form>` : ""}`
 }`,
   );
+}
+
+/** "How it ended", with tags for the ones the bot did by itself and blacklist ones. */
+function endingCell(ending: Ending | undefined, app: Application): Html {
+  if (!ending) return html`<td>${STATE_LABELS[app.state]}</td>`;
+  return html`<td>${ending.auto ? html`<span class="tag">Auto-rejected</span> ` : ""}${ending.blacklist ? html`<span class="tag">Blacklist</span> ` : ""}${ending.text}</td>`;
 }
 
 // ── One application ──────────────────────────────────────────────────────────

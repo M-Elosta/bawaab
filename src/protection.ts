@@ -4,7 +4,7 @@
 // doesn't forget a pause) and sends alerts to the alert URL from Settings.
 // Alerts never contain applicant details.
 import { HealthMonitor, RISK_LEVELS, type BanRiskLevel, type HealthState, type HealthStatus } from "./antiban/health.ts";
-import { ReconnectHold } from "./antiban/reconnect.ts";
+import { RECONNECT_HOLD_MS, ReconnectHold } from "./antiban/reconnect.ts";
 import { TimelockGuard, type TimelockState } from "./antiban/timelock.ts";
 import type { GroupOpErrorCode } from "./antiban/group-ops.ts";
 import type { SendGuard } from "./bot/outbox.ts";
@@ -39,6 +39,8 @@ interface Saved {
   paused?: { at: number; risk: BanRiskLevel } | undefined;
   /** After a new link or a logout, sending waits until someone presses "Start sending". */
   gate?: { at: number; reason: GateReason } | undefined;
+  /** Sending turned off by hand on the Status page; only turning it back on clears it. */
+  manualOff?: { at: number } | undefined;
   lastRisk?: BanRiskLevel;
 }
 
@@ -47,6 +49,8 @@ export type GateReason = "new_link" | "logged_out";
 export interface ProtectionStatus extends HealthStatus {
   /** Sending waits for "Start sending" since this time (ISO), after a new link or a logout. */
   gate?: { since: string; reason: GateReason } | undefined;
+  /** Sending turned off by hand on the Status page since this time (ISO). */
+  sendingOffSince?: string | undefined;
   /** When sending was paused (ISO), if it is. */
   pausedAt?: string | undefined;
   /** Resume works only below this score. */
@@ -68,10 +72,15 @@ export class Protection implements SendGuard {
   private readonly hold: ReconnectHold;
   private paused: Saved["paused"];
   private gate: Saved["gate"];
+  /** Sending turned off by hand on the Status page (since when, ms). */
+  private manualOff: Saved["manualOff"];
   private lastRisk: BanRiskLevel;
+  private readonly holdMs: () => number;
 
-  constructor(deps: { repo: Repo; logger: Logger; alert?: (text: string) => Promise<void> | void }) {
+  constructor(deps: { repo: Repo; logger: Logger; alert?: (text: string) => Promise<void> | void; holdMs?: () => number }) {
     this.repo = deps.repo;
+    // How long nothing goes out after a connect, a restart or Start sending (a fresh random pick each time).
+    this.holdMs = deps.holdMs ?? (() => RECONNECT_HOLD_MS);
     this.logger = deps.logger;
     this.alert = deps.alert ?? (() => undefined);
     let saved: Saved = {};
@@ -86,6 +95,7 @@ export class Protection implements SendGuard {
     this.hold = new ReconnectHold(now, saved.holdUntil);
     this.paused = saved.paused;
     this.gate = saved.gate;
+    this.manualOff = saved.manualOff;
     this.lastRisk = saved.lastRisk ?? "low";
   }
 
@@ -96,6 +106,7 @@ export class Protection implements SendGuard {
       holdUntil: this.hold.getHoldUntil(),
       paused: this.paused,
       gate: this.gate,
+      manualOff: this.manualOff,
       lastRisk: this.lastRisk,
     };
     this.repo.setMeta(STATE_KEY, JSON.stringify(saved));
@@ -152,16 +163,16 @@ export class Protection implements SendGuard {
     this.evaluate();
   }
 
-  /** Every time the connection opens: nothing goes out for 15 minutes, replies included. */
+  /** Every time the connection opens: nothing goes out for a while (20 to 60 minutes by default), replies included. */
   onConnected(): void {
     this.health.recordReconnect();
-    this.hold.onReconnect();
+    this.hold.onReconnect(this.holdMs());
     this.save();
   }
 
-  /** The program just started: nothing goes out for 15 minutes. */
+  /** The program just started: nothing goes out for a while. */
   onStart(): void {
-    this.hold.onReconnect();
+    this.hold.onReconnect(this.holdMs());
     this.save();
   }
 
@@ -239,10 +250,43 @@ export class Protection implements SendGuard {
     if (!this.gate) return;
     this.gate = undefined;
     if (this.paused && this.health.getStatus().score < RESUME_BELOW) this.paused = undefined;
-    this.hold.onReconnect();
+    this.hold.onReconnect(this.holdMs());
     this.save();
     this.logger.info("sending started from the dashboard");
-    this.send("Bawwab: sending started from the dashboard. Nothing goes out for 15 minutes, then messages go out slowly, one by one.");
+    this.send(`Bawwab: sending started from the dashboard. Nothing goes out for ${this.holdMinutes()} minutes, then messages go out slowly, one by one.`);
+  }
+
+  /** Minutes left of the hold after a connect, restart or Start sending (0 if none). */
+  private holdMinutes(): number {
+    const until = this.hold.blockedUntil();
+    return until === undefined ? 0 : Math.round((until - this.repo.now().getTime()) / 60_000);
+  }
+
+  /** Is sending turned off by hand on the Status page? */
+  sendingOff(): boolean {
+    return !!this.manualOff;
+  }
+
+  /**
+   * The "Send messages" switch on the Status page (user only). Off: nothing goes to
+   * WhatsApp (messages, approvals, rejections); everything waits, nothing is lost.
+   * On again: nothing goes out for a while (like after a restart), then slowly, one by one.
+   */
+  setSending(on: boolean): void {
+    if (!on) {
+      if (this.manualOff) return;
+      this.manualOff = { at: this.repo.now().getTime() };
+      this.save();
+      this.logger.warn("sending turned off from the dashboard");
+      this.send("Bawwab: sending turned off from the dashboard. Messages, approvals and rejections wait until it's turned back on.");
+      return;
+    }
+    if (!this.manualOff) return;
+    this.manualOff = undefined;
+    this.hold.onReconnect(this.holdMs());
+    this.save();
+    this.logger.info("sending turned back on from the dashboard");
+    this.send(`Bawwab: sending turned back on from the dashboard. Nothing goes out for ${this.holdMinutes()} minutes, then messages go out slowly, one by one.`);
   }
 
   onSendFailed(error: string): void {
@@ -282,6 +326,7 @@ export class Protection implements SendGuard {
 
   pausedReason(): string | undefined {
     if (this.gate) return "Sending paused until you press Start sending.";
+    if (this.manualOff) return "Sending is turned off on the Status page.";
     if (!this.paused) return undefined;
     return `Sending was paused at ${this.when(this.paused.at)} because the ban risk was ${this.paused.risk}.`;
   }
@@ -297,7 +342,7 @@ export class Protection implements SendGuard {
     return t === undefined ? undefined : new Date(t);
   }
 
-  /** Every message waits for the 15 minutes after a connect, restart or "Start sending". */
+  /** Every message waits for the hold after a connect, restart, "Start sending" or turning sending back on. */
   allBlockedUntil(): Date | undefined {
     const t = this.hold.blockedUntil();
     return t === undefined ? undefined : new Date(t);
@@ -310,6 +355,7 @@ export class Protection implements SendGuard {
     return {
       ...s,
       gate: this.gate ? { since: this.when(this.gate.at), reason: this.gate.reason } : undefined,
+      sendingOffSince: this.manualOff ? this.when(this.manualOff.at) : undefined,
       pausedAt: this.paused ? this.when(this.paused.at) : undefined,
       canResume: s.score < RESUME_BELOW,
       newContactsBlockedUntil: lock ? this.when(lock) : undefined,
