@@ -327,6 +327,7 @@ export class BaileysWhatsApp implements WhatsApp {
               altJid: alt ? jidNormalizedUser(alt) : undefined,
               text,
               ref: msg.key,
+              id: msg.key.id ?? undefined,
             }),
           );
         }

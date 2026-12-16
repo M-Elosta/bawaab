@@ -3,6 +3,7 @@
 import { findMatch, type BlacklistEntry, type BlacklistKind } from "../core/blacklist.ts";
 import { canTransition, isFinal, OPEN_STATES, STATES, type Actor, type State } from "../core/states.ts";
 import { isColdMessage } from "../core/sending.ts";
+import { createHash } from "node:crypto";
 import type { DB } from "./connection.ts";
 
 export type Clock = () => Date;
@@ -841,6 +842,18 @@ export class Repo {
       for (const m of rows) settle.run(maxAttempts, error.slice(0, 500), m.id);
       return rows;
     })();
+  }
+
+  /**
+   * Remember an incoming WhatsApp message by its chat and WhatsApp message ID (as a
+   * hash: nothing personal is stored). True the first time, false for a repeat.
+   * Forgets entries older than 30 days.
+   */
+  markIncomingSeen(chatJid: string, waMessageId: string): boolean {
+    const now = this.now();
+    const key = createHash("sha256").update(`${chatJid}\n${waMessageId}`).digest("hex");
+    this.db.prepare("DELETE FROM seen_incoming WHERE received_at < ?").run(new Date(now.getTime() - 30 * 86_400_000).toISOString());
+    return this.db.prepare("INSERT OR IGNORE INTO seen_incoming (key, received_at) VALUES (?, ?)").run(key, now.toISOString()).changes === 1;
   }
 
   /** Run several writes as one: all of them happen, or none. */

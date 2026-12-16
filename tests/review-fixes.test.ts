@@ -226,3 +226,61 @@ describe("P1: the retention wipe covers outbox and group operations", () => {
     expect(t.repo.getApplication(app.id)?.requesterJid).toBe(LID);
   });
 });
+
+describe("P1: a message WhatsApp delivers twice is handled once", () => {
+  const LID = "123456789012345@lid";
+  const GROUP = "120363000000000000@g.us";
+
+  async function applicant() {
+    const t = setup();
+    t.wa.pending.push({ jid: LID });
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
+    const app = t.repo.listApplications()[0]!;
+    return { t, app };
+  }
+  const incoming = (t: ReturnType<typeof setup>, app: { id: number }) => t.repo.listMessages(app.id).filter((m) => m.direction === "in");
+
+  it("ignores the same WhatsApp message ID a second time", async () => {
+    const { t, app } = await applicant();
+    await t.bot.handleText({ fromJid: LID, text: "Hi, I'm Ahmed", id: "3EB0ABC" });
+    await t.bot.handleText({ fromJid: LID, text: "Hi, I'm Ahmed", id: "3EB0ABC" });
+    expect(incoming(t, app)).toHaveLength(1);
+    expect(t.repo.listEvents(app.id).filter((e) => e.action === "reply_received")).toHaveLength(1);
+  });
+
+  it("still handles two different messages with the same text", async () => {
+    const { t, app } = await applicant();
+    await t.bot.handleText({ fromJid: LID, text: "ok", id: "A1" });
+    await t.bot.handleText({ fromJid: LID, text: "ok", id: "A2" });
+    expect(incoming(t, app)).toHaveLength(2);
+  });
+
+  it("keeps the ID only as a hash", async () => {
+    const { t } = await applicant();
+    await t.bot.handleText({ fromJid: LID, text: "hello", id: "3EB0XYZ" });
+    const rows = JSON.stringify(t.repo.db.prepare("SELECT * FROM seen_incoming").all());
+    expect(rows).not.toContain("3EB0XYZ");
+    expect(rows).not.toContain("123456789012345");
+  });
+
+  it("handles a message held while replies were off when they're switched back on", async () => {
+    const { t, app } = await applicant();
+    t.settings.setReceiving(false);
+    await t.bot.handleText({ fromJid: LID, text: "Hi, I'm Ahmed", id: "HELD1" });
+    expect(incoming(t, app)).toHaveLength(0);
+    await t.bot.setReceiving(true);
+    expect(incoming(t, app)).toHaveLength(1);
+    // And WhatsApp delivering it again afterwards changes nothing.
+    await t.bot.handleText({ fromJid: LID, text: "Hi, I'm Ahmed", id: "HELD1" });
+    expect(incoming(t, app)).toHaveLength(1);
+  });
+
+  it("forgets IDs after 30 days", async () => {
+    const t = setup();
+    expect(t.repo.markIncomingSeen(LID, "X")).toBe(true);
+    expect(t.repo.markIncomingSeen(LID, "X")).toBe(false);
+    t.advance(31 * 86_400_000);
+    expect(t.repo.markIncomingSeen(LID, "Y")).toBe(true);
+    expect((t.repo.db.prepare("SELECT COUNT(*) AS n FROM seen_incoming").get() as { n: number }).n).toBe(1);
+  });
+});

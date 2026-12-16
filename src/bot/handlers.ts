@@ -384,10 +384,16 @@ export class Bot {
    *   the fields are read from the conversation and the applicant moves to review.
    * - NEEDS_REVIEW / NEEDS_HUMAN: saved; empty fields are filled if the message has them.
    */
-  async handleText(msg: IncomingText): Promise<void> {
-    const { repo, wa, config, settings } = this.deps;
+  async handleText(msg: IncomingText, replay = false): Promise<void> {
+    const { repo, wa, config, settings, logger } = this.deps;
     const own = wa.ownJids().map(normalizeJid);
     if (own.includes(normalizeJid(msg.fromJid))) return;
+    // WhatsApp can deliver the same message again (after a reconnect): handle it once.
+    // A message held while replies were off was already counted when it arrived.
+    if (!replay && msg.id && !repo.markIncomingSeen(normalizeJid(msg.fromJid), msg.id)) {
+      logger.debug("same message delivered again: ignored");
+      return;
+    }
     // Replies switched off: keep it (not even marked as read) for when they're switched back on.
     if (settings.receivingOff?.()) {
       repo.holdIncoming("text", JSON.stringify({ ...msg, text: storableMessage(msg.text) }));
@@ -565,7 +571,7 @@ export class Bot {
     let handled = 0;
     for (const held of repo.listHeldIncoming()) {
       try {
-        if (held.kind === "text") await this.handleText(JSON.parse(held.payload) as IncomingText);
+        if (held.kind === "text") await this.handleText(JSON.parse(held.payload) as IncomingText, true);
         else {
           const { event, source } = JSON.parse(held.payload) as { event: JoinRequestEvent; source: string };
           await this.handleJoinRequest(event, source);
