@@ -726,6 +726,26 @@ export class Repo {
     return rows.length;
   }
 
+  /**
+   * For the Done list: the history actions that say how each application ended.
+   * A request rejected on arrival because of the blacklist counts as "blacklisted".
+   */
+  endingActions(ids: readonly number[]): Map<number, string[]> {
+    const out = new Map<number, string[]>();
+    if (ids.length === 0) return out;
+    const rows = this.db
+      .prepare(
+        `SELECT application_id AS id, CASE WHEN action = 'requested' AND detail LIKE 'Blacklisted%' THEN 'blacklisted' ELSE action END AS action
+         FROM events WHERE application_id IN (${ids.map(() => "?").join(",")})
+           AND (action IN ('blacklisted','rejected_and_blacklisted','approved_in_whatsapp','withdrawn','request_gone','handled_in_whatsapp')
+                OR (action = 'requested' AND detail LIKE 'Blacklisted%'))
+         ORDER BY events.id`,
+      )
+      .all(...ids) as { id: number; action: string }[];
+    for (const r of rows) out.set(r.id, [...(out.get(r.id) ?? []), r.action]);
+    return out;
+  }
+
   // ── Held while "Reply to messages and requests" is off ──
 
   holdIncoming(kind: "text" | "join", payload: string): void {

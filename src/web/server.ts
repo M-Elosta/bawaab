@@ -11,6 +11,7 @@ import { phoneFromPnJid, type GroupInfo, type WhatsApp } from "../bot/whatsapp.t
 import { maskPhone, type Config } from "../config.ts";
 import { normalizePhone } from "../core/blacklist.ts";
 import { formatClock, formatLocal, localDate, nextDate } from "../core/time.ts";
+import { howItEnded, timeLeftText } from "../core/outcome.ts";
 import { historyLines } from "../core/history.ts";
 import { fajrTime, nextDailyRun } from "../scheduler/fajr.ts";
 import type { Settings } from "../settings.ts";
@@ -279,6 +280,12 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const doneParam = c.req.query("done");
     const doneState = tab === "done" ? DONE_STATES.find((st) => st === doneParam) : undefined;
     const q = str(c.req.query("q"), 100);
+    const applications = repo.searchApplications({ states: doneState ? [doneState] : TABS[tab].states, groupJid: group, q });
+    const timing = settings.timing();
+    const now = repo.now();
+    const endingActions = tab === "done" ? repo.endingActions(applications.map((a) => a.id)) : undefined;
+    const off = settings.receiveOffPeriods();
+    const receivingOff = settings.receivingOff();
     return c.html(
       homePage(ctx(c), {
         tab,
@@ -287,8 +294,20 @@ export function createApp(deps: WebDeps): Hono<Env> {
         group,
         groups: groups.map((g) => ({ jid: g.jid, name: g.name })),
         counts: repo.countByState(),
-        applications: repo.searchApplications({ states: doneState ? [doneState] : TABS[tab].states, groupJid: group, q }),
+        applications,
         canBulkApprove: roleMay(c.get("role"), "approve", perms()),
+        endings: endingActions ? new Map(applications.map((a) => [a.id, howItEnded(a, endingActions.get(a.id) ?? [], timing.replyDeadlineHours)])) : undefined,
+        timeLeft:
+          tab === "waiting"
+            ? new Map(
+                applications.map((a) => {
+                  // Already closed by the bot, waiting its random time before WhatsApp is told.
+                  const op = repo.pendingGroupOpFor(a.id);
+                  if (op) return [a.id, `Time's up. ${op.action === "reject" ? "Rejection" : "Approval"} waiting its random time, about ${formatLocal(op.notBefore ?? op.createdAt, config.TZ)}`];
+                  return [a.id, timeLeftText(a, now, timing.replyDeadlineHours, off, receivingOff)];
+                }),
+              )
+            : undefined,
       }),
     );
   });

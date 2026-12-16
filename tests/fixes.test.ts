@@ -291,7 +291,7 @@ describe("applications list", () => {
     const done = await (await t.web().request("/?tab=done")).text();
     expect(done).toContain('<th scope="col">Decided</th>');
     expect(done).not.toContain("Waiting since");
-    expect(done).toContain("<td>Approved</td>");
+    expect(done).toContain("<td>Approved by you</td>");
     expect(t.repo.getApplication(id)!.stateSince).toBe(t.repo.getApplication(id)!.decidedAt);
   });
 

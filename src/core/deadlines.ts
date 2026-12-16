@@ -60,6 +60,16 @@ export function isReminderDue(app: Application, now: Date, afterHours: number, c
  * WAITING_REPLY, never wrote, opener (or old intro) sent at least `deadlineHours` ago,
  * not counting time when replies were switched off. NEEDS_REVIEW and NEEDS_HUMAN never expire.
  */
+/**
+ * Hours left before a request waiting for a reply is closed (negative when past), or
+ * undefined when nothing has gone to them yet (the clock hasn't started). Time while
+ * replies were switched off doesn't count.
+ */
+export function hoursUntilExpiry(app: Application, now: Date, deadlineHours: number, off: readonly OffPeriod[] = []): number | undefined {
+  const h = hoursSinceIntro(app, now, off);
+  return h === undefined ? undefined : deadlineHours - h;
+}
+
 export function isExpired(app: Application, now: Date, deadlineHours: number, off: readonly OffPeriod[] = []): boolean {
   const h = hoursSinceIntro(app, now, off);
   // Someone who replied is never expired: their quiet period will move them to review.

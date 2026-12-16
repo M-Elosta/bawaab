@@ -56,7 +56,7 @@ Each morning after Fajr (the dawn prayer, calculated for your location) the bot 
 
 All screenshots use made-up data from the built-in demo (`npm run review-demo`).
 
-**Applications:** tabs for each step, when each applicant replied and how long they have been waiting, search, and bulk approve. Applicants are only ever "Applicant #N" here.
+**Applications:** tabs for each step, when each applicant replied and how long they have been waiting, search, and bulk approve. **Waiting for reply** shows how long is left before each request is closed (it is then rejected after the usual random wait, never right away). **Done** says how each one ended in plain words ("Approved by you", "Auto-rejected: no reply within 3 days", "Cancelled: they withdrew their request themselves"), and tags the ones the bot rejected by itself and the blacklist ones. Applicants are only ever "Applicant #N" here.
 
 ![Applications list](docs/images/dashboard-overview.png)
 
