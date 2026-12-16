@@ -726,6 +726,13 @@ export class Repo {
     return rows.length;
   }
 
+  /** Unsent replies (warm messages) and when each may go, for moving the ones held by the quiet hours. */
+  listUnsentWarm(maxAttempts: number): { id: number; notBefore: string | null; createdAt: string }[] {
+    return this.db
+      .prepare("SELECT id, not_before AS notBefore, created_at AS createdAt FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND cold = 0")
+      .all(maxAttempts) as { id: number; notBefore: string | null; createdAt: string }[];
+  }
+
   /** When the last message was sent, if ever. */
   lastSentAt(): string | undefined {
     return (this.db.prepare("SELECT MAX(sent_at) AS t FROM outbox").get() as { t: string | null }).t ?? undefined;

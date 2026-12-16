@@ -91,14 +91,16 @@ describe("the outbox follows the sending rules", () => {
     t.advance(30 * 60_000);
     expect(await t.outbox.step()).toBe("quiet");
     expect(t.wa.sent).toEqual([]);
-    expect(t.outbox.nextDueAt()).toEqual(qatar("2026-12-11", "08:00"));
+    // Each reply held by the night gets its own random time after 08:00 (5 to 180
+    // minutes; random 0.5: about 09:33), not 08:00 for all of them.
+    expect(t.outbox.nextDueAt()).toEqual(qatar("2026-12-11", "09:33"));
     t.setNow(qatar("2026-12-11", "08:00").toISOString());
-    // The quiet hours just ended: nothing goes out together. The first reply 3 to 20 minutes later.
     expect(await t.outbox.step()).toBe("waiting");
     await t.flush();
     expect(t.wa.sent.map((m) => m.text)).toEqual(["a", "b"]);
+    // Then still 3 to 20 minutes between replies, so never both at once.
     const sentAt = t.repo.db.prepare("SELECT sent_at FROM outbox ORDER BY id").all() as { sent_at: string }[];
-    expect(sentAt.map((r) => r.sent_at)).toEqual([qatar("2026-12-11", "08:12").toISOString(), qatar("2026-12-11", "08:24").toISOString()]);
+    expect(sentAt.map((r) => r.sent_at)).toEqual([qatar("2026-12-11", "09:33").toISOString(), qatar("2026-12-11", "09:45").toISOString()]);
   });
 
   it("keeps a long gap between cold messages: 1 to 3 hours", async () => {
@@ -197,6 +199,6 @@ describe("Timing and Status pages", () => {
     await t.outbox.step();
     const body = await (await t.web().request("/status")).text();
     expect(body).toContain("Quiet hours until 08:00");
-    expect(body).toContain("<dt>Next message due</dt><dd>2026-12-11 08:00</dd>");
+    expect(body).toContain("<dt>Next message due</dt><dd>2026-12-11 09:33</dd>"); // its own random time after 08:00
   });
 });

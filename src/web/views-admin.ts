@@ -516,7 +516,7 @@ export function timingPage(
     <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated.</small></p>
     ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
     <p><small>Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</small></p>
-    ${rangeInputs("morningMin", "Opener, approval or rejection that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
+    ${rangeInputs("morningMin", "Opener, reply, approval or rejection that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
     <p><small>Now ${formatMinutes(t.morningMin.min)} to ${formatMinutes(t.morningMin.max)} after the quiet hours end.</small></p>
     <fieldset>
       <legend>Openers a day (new contacts)</legend>
