@@ -4,11 +4,12 @@
 // and sent_at is set right after a successful send, so nothing is sent twice.
 //
 // Sending rules: nothing goes out during the quiet hours. Warm messages (replies
-// to someone who wrote to the bot) wait a short random delay and go first. Cold
+// to someone who wrote to the bot) wait a short random delay and go first; one
+// held by the quiet hours goes at its own random time after they end. Cold
 // messages (intros, reminders) keep a long random gap between them.
 import type { Config } from "../config.ts";
 import { gaussianBetween, pick, type Timing } from "../core/timing.ts";
-import { inQuietHours, nextSendTime, typingMs } from "../core/sending.ts";
+import { inQuietHours, nextSendTime, quietHoursEnd, typingMs } from "../core/sending.ts";
 import { localDate, startOfLocalDay } from "../core/time.ts";
 import type { Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
@@ -148,6 +149,24 @@ export class OutboxWorker {
     logger.info({ firstCold: new Date(cold).toISOString(), firstWarm: warm ? new Date(warm).toISOString() : undefined }, "sending resumes slowly after a pause");
   }
 
+  /**
+   * Replies held by the quiet hours don't all go when they end: each gets its own
+   * random time after they end (08:00 to 11:00 by default, like openers and
+   * decisions), and then the usual 3 to 20 minutes between replies still applies.
+   * A reply already moved keeps its time, so this changes nothing on later steps.
+   */
+  private spreadNightReplies(timing: Timing): void {
+    const { repo, config } = this.deps;
+    const quietEnd = quietHoursEnd(repo.now(), config.TZ, timing.quietHours);
+    if (!quietEnd) return;
+    for (const m of repo.listUnsentWarm(MAX_SEND_ATTEMPTS)) {
+      const at = new Date(m.notBefore ?? m.createdAt).getTime();
+      if (at >= quietEnd.getTime()) continue;
+      const minutes = Math.max(1, pick(timing.morningMin, this.deps.random));
+      repo.setOutboxNotBefore(m.id, new Date(quietEnd.getTime() + minutes * 60_000).toISOString());
+    }
+  }
+
   /** When the next message may go out (ignoring the short gap and the daily cap), or undefined. */
   nextDueAt(): Date | undefined {
     return nextDueAt(this.deps.repo, this.deps.settings.timing(), this.deps.config.TZ, this.deps.guard);
@@ -165,6 +184,7 @@ export class OutboxWorker {
     const block = this.blocked(timing);
     if (block) {
       repo.setMeta(BLOCKED_KEY, "1");
+      if (block === "quiet") this.spreadNightReplies(timing);
       return block;
     }
     if (repo.getMeta(BLOCKED_KEY)) {

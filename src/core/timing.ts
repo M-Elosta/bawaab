@@ -175,7 +175,7 @@ const LABELS: Record<keyof Timing, string> = {
   warmDelayMin: "Delay before a warm message (minutes)",
   releaseColdMin: "First cold message after a pause (minutes)",
   openerDelayMin: "Opener after a join request (minutes)",
-  morningMin: "Opener, approval or rejection after the quiet hours end (minutes)",
+  morningMin: "Opener, reply, approval or rejection after the quiet hours end (minutes)",
   readDelaySec: "Read receipts (seconds)",
   groupOpGapSec: "Between approvals and rejections (seconds)",
   decisionDelayMin: "Approvals and rejections: wait after the decision (minutes)",
