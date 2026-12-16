@@ -24,6 +24,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import qrcode from "qrcode-terminal";
 import type { Logger } from "../logger.ts";
 import { decideReconnect } from "./reconnect.ts";
+import { ReconnectTimer } from "./reconnect-timer.ts";
 import type { GroupInfo, LinkState, LinkStatus, Person, RequestActionResult, WhatsApp, WhatsAppEvents } from "./whatsapp.ts";
 
 export interface BaileysOptions {
@@ -43,6 +44,8 @@ export class BaileysWhatsApp implements WhatsApp {
   private connected = false;
   private failedAttempts = 0;
   private stopped = false;
+  /** The automatic reconnect waiting after a close; cancelled by any manual connect or stop. */
+  private readonly retry = new ReconnectTimer();
   private status: LinkStatus = { state: "connecting", since: new Date().toISOString() };
   private readonly baileysLogger: Logger;
   private readonly opts: BaileysOptions;
@@ -59,6 +62,7 @@ export class BaileysWhatsApp implements WhatsApp {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.retry.cancel();
     this.connected = false;
     await this.sock?.end(undefined);
   }
@@ -89,6 +93,7 @@ export class BaileysWhatsApp implements WhatsApp {
   async unlink(): Promise<void> {
     const { logger } = this.opts;
     this.stopped = true; // ignore the close events that logout and end cause
+    this.retry.cancel();
     if (this.sock && this.connected) {
       try {
         await this.sock.logout("Unlinked from the Bawwab dashboard");
@@ -111,6 +116,7 @@ export class BaileysWhatsApp implements WhatsApp {
 
   async reconnect(): Promise<void> {
     this.stopped = true;
+    this.retry.cancel();
     await this.sock?.end(undefined).catch(() => undefined);
     this.sock = undefined;
     this.connected = false;
@@ -212,6 +218,11 @@ export class BaileysWhatsApp implements WhatsApp {
 
   private async connect(): Promise<void> {
     const { logger } = this.opts;
+    this.retry.cancel();
+    // Never two sockets at once: close any previous one first (its events are ignored).
+    const previous = this.sock;
+    this.sock = undefined;
+    await previous?.end(undefined).catch(() => undefined);
     const { state, saveCreds } = await useMultiFileAuthState(this.opts.authDir);
     const { version, error } = await fetchLatestBaileysVersion();
     if (error) logger.warn("Could not fetch the latest WhatsApp Web version, using the one bundled with Baileys.");
@@ -340,13 +351,13 @@ export class BaileysWhatsApp implements WhatsApp {
     // Stay on "waiting for link" across QR refreshes, so the page doesn't flicker.
     if (this.status.state !== "waiting_for_link") this.setState("connecting");
     this.opts.logger.warn({ statusCode, retryInMs: decision.delayMs }, "WhatsApp connection closed, reconnecting");
-    setTimeout(() => {
+    this.retry.schedule(decision.delayMs, () => {
       if (this.stopped) return;
       this.connect().catch((err: unknown) => {
         this.opts.logger.error({ err }, "reconnect failed");
         this.onClose(undefined);
       });
-    }, decision.delayMs);
+    });
   }
 
   private showQr(qr: string): void {

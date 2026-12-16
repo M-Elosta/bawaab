@@ -107,3 +107,64 @@ describe("P0: no duplicate after a crash", () => {
     expect(t.wa.sent).toHaveLength(1);
   });
 });
+
+describe("P1: one waiting reconnect at most", () => {
+  /** Timers that only run when told to. */
+  function fakeTimers() {
+    let next = 0;
+    const waiting = new Map<number, () => void>();
+    return {
+      timers: {
+        set: (fn: () => void) => {
+          waiting.set(++next, fn);
+          return next;
+        },
+        clear: (h: unknown) => void waiting.delete(h as number),
+      },
+      fireAll: () => {
+        for (const [h, fn] of [...waiting]) {
+          waiting.delete(h);
+          fn();
+        }
+      },
+      count: () => waiting.size,
+    };
+  }
+
+  it("a manual reconnect cancels the automatic one that was waiting", async () => {
+    const { ReconnectTimer } = await import("../src/bot/reconnect-timer.ts");
+    const f = fakeTimers();
+    const retry = new ReconnectTimer(f.timers);
+    let connects = 0;
+    retry.schedule(4_000, () => connects++);
+    expect(retry.pending()).toBe(true);
+    retry.cancel(); // what reconnect(), unlink() and stop() do first
+    f.fireAll();
+    expect(connects).toBe(0);
+    expect(retry.pending()).toBe(false);
+  });
+
+  it("a new close replaces the waiting reconnect instead of adding a second", async () => {
+    const { ReconnectTimer } = await import("../src/bot/reconnect-timer.ts");
+    const f = fakeTimers();
+    const retry = new ReconnectTimer(f.timers);
+    let connects = 0;
+    retry.schedule(2_000, () => connects++);
+    retry.schedule(4_000, () => connects++);
+    expect(f.count()).toBe(1);
+    f.fireAll();
+    expect(connects).toBe(1);
+  });
+
+  it("a timer that fires after being cancelled does nothing", async () => {
+    const { ReconnectTimer } = await import("../src/bot/reconnect-timer.ts");
+    let fire: (() => void) | undefined;
+    // clear() that fails to stop the timer (it already started running).
+    const retry = new ReconnectTimer({ set: (fn) => ((fire = fn), 1), clear: () => undefined });
+    let connects = 0;
+    retry.schedule(2_000, () => connects++);
+    retry.cancel();
+    fire?.();
+    expect(connects).toBe(0);
+  });
+});
