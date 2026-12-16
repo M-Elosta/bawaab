@@ -168,3 +168,61 @@ describe("P1: one waiting reconnect at most", () => {
     expect(connects).toBe(0);
   });
 });
+
+describe("P1: the retention wipe covers outbox and group operations", () => {
+  const LID = "123456789012345@lid";
+  const GROUP = "120363000000000000@g.us";
+  const day = 86_400_000;
+  const cutoff = (t: ReturnType<typeof setup>) => new Date(t.clock.now.getTime() - 30 * day).toISOString();
+
+  /** A rejected application with a sent message, a waiting one and a finished rejection in WhatsApp. */
+  function rejected(t: ReturnType<typeof setup>) {
+    const app = t.repo.createApplication({ groupJid: GROUP, requesterJid: LID, phone: "97455555555", state: "WAITING_REPLY", actor: "bot" });
+    const sent = t.repo.enqueue({ kind: "message", toJid: LID, body: "Hi Ahmed, your Andrew ID?", applicationId: app.id });
+    t.repo.markSent(sent);
+    const waiting = t.repo.enqueue({ kind: "rejected", toJid: LID, body: "Sorry Ahmed", applicationId: app.id });
+    const op = t.repo.addGroupOp({
+      applicationId: app.id, groupJid: GROUP, requesterJid: LID, action: "reject", targetState: null, actor: "user",
+      eventAction: "rejected", detail: "Ahmed, 97455555555", note: "private note", message: "Sorry Ahmed", notBefore: null,
+    });
+    t.repo.finishGroupOp(op, "done");
+    t.repo.transition(app.id, "REJECTED", { actor: "user", action: "rejected" });
+    return { app, sent, waiting, op };
+  }
+
+  it("removes recipients and texts from the outbox and never sends what was waiting", async () => {
+    const t = setup();
+    const { app, sent, waiting } = rejected(t);
+    t.advance(31 * day);
+    expect(t.repo.wipeClosedBefore(cutoff(t))).toBe(1);
+    const rows = t.repo.db.prepare("SELECT to_jid, body, cancelled_at FROM outbox WHERE application_id = ? ORDER BY id").all(app.id) as { to_jid: string; body: string; cancelled_at: string | null }[];
+    expect(rows.map((r) => [r.to_jid, r.body])).toEqual([["wiped", ""], ["wiped", ""]]);
+    expect(t.repo.getOutbox(waiting)?.cancelledAt).not.toBeNull();
+    expect(t.repo.getOutbox(sent)?.cancelledAt).toBeNull(); // it was sent: stays counted as sent
+    await t.flush();
+    expect(t.wa.sent).toHaveLength(0);
+  });
+
+  it("removes the WhatsApp ID, notes and message from approvals and rejections", () => {
+    const t = setup();
+    const { op } = rejected(t);
+    t.advance(31 * day);
+    t.repo.wipeClosedBefore(cutoff(t));
+    const row = t.repo.db.prepare("SELECT requester_jid, detail, note, message FROM group_ops WHERE id = ?").get(op);
+    expect(row).toEqual({ requester_jid: "wiped", detail: null, note: null, message: null });
+    expect(JSON.stringify(t.repo.db.prepare("SELECT * FROM outbox").all())).not.toContain("Ahmed");
+  });
+
+  it("waits while a rejection still has to happen in WhatsApp", () => {
+    const t = setup();
+    const app = t.repo.createApplication({ groupJid: GROUP, requesterJid: LID, state: "WAITING_REPLY", actor: "bot" });
+    t.repo.transition(app.id, "REJECTED", { actor: "user", action: "rejected" });
+    t.repo.addGroupOp({
+      applicationId: app.id, groupJid: GROUP, requesterJid: LID, action: "reject", targetState: null, actor: "user",
+      eventAction: "rejected", detail: null, note: null, message: null, notBefore: null,
+    });
+    t.advance(31 * day);
+    expect(t.repo.wipeClosedBefore(cutoff(t))).toBe(0);
+    expect(t.repo.getApplication(app.id)?.requesterJid).toBe(LID);
+  });
+});

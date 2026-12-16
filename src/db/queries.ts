@@ -485,8 +485,12 @@ export class Repo {
   /**
    * Retention: for closed applications (rejected, expired, cancelled) decided before the cutoff,
    * remove everything personal: name, Andrew ID, year, answers, raw reply, phone, WhatsApp ID,
-   * note, the conversation, field edits, and the free-text details of their events.
-   * The row keeps its state and dates for counts. The blacklist keeps its own copy.
+   * note, the conversation, field edits, the free-text details of their events, the
+   * recipient and text of their outbox messages (one still waiting is cancelled: it's
+   * too late to send), and the WhatsApp ID, notes and message of their approvals and
+   * rejections. The row keeps its state and dates for counts. The blacklist keeps its
+   * own copy. An application whose approval or rejection is still waiting for its turn
+   * in WhatsApp is left for a later day (it needs the WhatsApp ID).
    * Returns how many applications were wiped.
    */
   wipeClosedBefore(cutoffIso: string): number {
@@ -495,10 +499,18 @@ export class Repo {
         this.db
           .prepare(
             `SELECT id FROM applications
-             WHERE state IN ('REJECTED','EXPIRED','CANCELLED') AND decided_at < ? AND requester_jid != ?`,
+             WHERE state IN ('REJECTED','EXPIRED','CANCELLED') AND decided_at < ? AND requester_jid != ?
+               AND NOT EXISTS (SELECT 1 FROM group_ops o WHERE o.application_id = applications.id AND o.done_at IS NULL)`,
           )
           .all(cutoffIso, WIPED) as { id: number }[]
       ).map((r) => r.id);
+      const now = this.nowIso();
+      const wipeOutbox = this.db.prepare(
+        `UPDATE outbox SET to_jid = ?, body = '', last_error = NULL,
+           cancelled_at = CASE WHEN sent_at IS NULL AND cancelled_at IS NULL THEN ? ELSE cancelled_at END
+         WHERE application_id = ?`,
+      );
+      const wipeGroupOps = this.db.prepare("UPDATE group_ops SET requester_jid = ?, detail = NULL, note = NULL, message = NULL, last_error = NULL WHERE application_id = ?");
       const wipeApp = this.db.prepare(
         `UPDATE applications SET name = NULL, andrew_id = NULL, grad_year = NULL, raw_reply = NULL,
            phone = NULL, requester_jid = ?, note = NULL, human_reason = NULL,
@@ -512,6 +524,8 @@ export class Repo {
         wipeEvents.run(id);
         wipeMessages.run(id);
         wipeEdits.run(id);
+        wipeOutbox.run(WIPED, now, id);
+        wipeGroupOps.run(WIPED, id);
       }
       return ids.length;
     })();
