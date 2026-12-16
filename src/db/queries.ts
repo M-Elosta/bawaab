@@ -122,6 +122,8 @@ export interface OutboxMessage {
   /** Cold: the bot reaches out first (long gaps). Warm: a reply to someone who wrote (goes first). */
   cold: boolean;
   notBefore: string | null;
+  /** Set when the message was cancelled (it will not be sent). */
+  cancelledAt: string | null;
 }
 
 /** An approve or reject waiting for its turn in WhatsApp. */
@@ -265,6 +267,7 @@ function toOutbox(r: Row): OutboxMessage {
     lastError: (r.last_error as string | null) ?? null,
     cold: r.cold === 1,
     notBefore: (r.not_before as string | null) ?? null,
+    cancelledAt: (r.cancelled_at as string | null) ?? null,
   };
 }
 
@@ -588,7 +591,7 @@ export class Repo {
     const only = (!allowCold ? " AND cold = 0" : !allowWarm ? " AND cold = 1" : "") + (allowOpeners ? "" : ` AND ${KIND_SQL} != 'opener'`);
     const row = this.db
       .prepare(
-        `SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${only}
+        `SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND sending_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${only}
          ORDER BY cold, id LIMIT 1`,
       )
       .get(maxAttempts, this.nowIso()) as Row | undefined;
@@ -792,11 +795,43 @@ export class Repo {
   }
 
   markSent(id: number): void {
-    this.db.prepare("UPDATE outbox SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?").run(this.nowIso(), id);
+    this.db.prepare("UPDATE outbox SET sent_at = ?, sending_at = NULL, attempts = attempts + 1, last_error = NULL WHERE id = ?").run(this.nowIso(), id);
   }
 
   markFailed(id: number, error: string): void {
-    this.db.prepare("UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?").run(error.slice(0, 500), id);
+    this.db.prepare("UPDATE outbox SET sending_at = NULL, attempts = attempts + 1, last_error = ? WHERE id = ?").run(error.slice(0, 500), id);
+  }
+
+  /**
+   * Right before a message goes to WhatsApp: mark it as being sent, but only if it
+   * is still waiting (not sent, not cancelled, not deleted, not already being sent).
+   * False: it changed since it was picked, so it must not go.
+   */
+  claimSending(id: number): boolean {
+    return (
+      this.db
+        .prepare("UPDATE outbox SET sending_at = ? WHERE id = ? AND sent_at IS NULL AND cancelled_at IS NULL AND sending_at IS NULL")
+        .run(this.nowIso(), id).changes === 1
+    );
+  }
+
+  /**
+   * Messages left marked as being sent by a crash or restart: they may already have
+   * arrived, so they are never sent again on their own. Each one is given up on
+   * (it shows as failed on Status, with `error`). Returns them.
+   */
+  settleInterruptedSends(maxAttempts: number, error: string): OutboxMessage[] {
+    return this.db.transaction(() => {
+      const rows = (this.db.prepare("SELECT * FROM outbox WHERE sending_at IS NOT NULL AND sent_at IS NULL").all() as Row[]).map(toOutbox);
+      const settle = this.db.prepare("UPDATE outbox SET sending_at = NULL, attempts = MAX(attempts, ?), last_error = ? WHERE id = ?");
+      for (const m of rows) settle.run(maxAttempts, error.slice(0, 500), m.id);
+      return rows;
+    })();
+  }
+
+  /** Run several writes as one: all of them happen, or none. */
+  inTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
   }
 
   deleteOutbox(id: number): void {

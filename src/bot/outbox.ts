@@ -1,7 +1,8 @@
 // Sends queued messages one at a time, with a random gap since the previous
 // message (a fresh value each time), and at most the daily cap per day (local day).
-// Messages are stored in the outbox table first, so a restart loses nothing,
-// and sent_at is set right after a successful send, so nothing is sent twice.
+// Messages are stored in the outbox table first, so a restart loses nothing.
+// Right before a send the row is marked as being sent, and sent_at is set right
+// after; a row still marked after a crash is never sent again (it may have arrived).
 //
 // Sending rules: nothing goes out during the quiet hours. Warm messages (replies
 // to someone who wrote to the bot) wait a short random delay and go first; one
@@ -11,7 +12,7 @@ import type { Config } from "../config.ts";
 import { gaussianBetween, pick, type Timing } from "../core/timing.ts";
 import { inQuietHours, nextSendTime, quietHoursEnd, typingMs } from "../core/sending.ts";
 import { localDate, startOfLocalDay } from "../core/time.ts";
-import type { Repo } from "../db/queries.ts";
+import type { OutboxMessage, Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
 import type { WhatsApp } from "./whatsapp.ts";
 
@@ -26,6 +27,9 @@ export const NEXT_WARM_KEY = "next_warm_at";
 /** Meta keys: set while sending is blocked (all messages / cold ones), so the end of the block is noticed. */
 const BLOCKED_KEY = "outbox_blocked";
 const COLD_BLOCKED_KEY = "outbox_cold_blocked";
+/** Why a message left marked as being sent (crash or restart) was given up on. */
+export const INTERRUPTED_ERROR =
+  "Interrupted while sending (restart or crash). Not sent again, so it can't arrive twice. Check the chat in WhatsApp, and send it from the applicant's page if it never arrived.";
 /** A message that has been sendable for longer than this gets a fresh delay instead of going right away. */
 export const STALE_MS = 60 * 60_000;
 
@@ -176,6 +180,7 @@ export class OutboxWorker {
   async step(): Promise<OutboxStep> {
     const { repo, wa, config, settings, logger, guard } = this.deps;
     const timing = settings.timing();
+    this.settleInterrupted();
     // Warm messages get their short random delay the first time the outbox sees them.
     repo.scheduleWarm(MAX_SEND_ATTEMPTS, () => pick(timing.warmDelayMin, this.deps.random) * 60_000);
     if (repo.countUnsent(MAX_SEND_ATTEMPTS) === 0) return "idle";
@@ -248,6 +253,17 @@ export class OutboxWorker {
     await this.sleep(typingMs(msg.body));
     await this.typing(msg.toJid, false);
 
+    // Look once more right before sending: sending may have been switched off or
+    // paused, or the message cancelled, while "typing..." showed.
+    const late = this.lateCheck(msg, timing, openersAllowed);
+    if (late) return late;
+
+    // Marked as being sent first: if the process dies after WhatsApp has it but
+    // before it's recorded as sent, it is never sent a second time (see settleInterrupted).
+    if (!repo.claimSending(msg.id)) {
+      logger.info({ outboxId: msg.id }, "message changed while typing: not sent");
+      return "skipped";
+    }
     try {
       await wa.sendText(msg.toJid, msg.body);
     } catch (err) {
@@ -259,6 +275,15 @@ export class OutboxWorker {
       return "failed";
     }
 
+    // Everything that follows a send is recorded together, or not at all.
+    repo.inTransaction(() => this.recordSent(msg, timing, multiplier));
+    logger.info({ outboxId: msg.id, kind: msg.kind }, "message sent");
+    return "sent";
+  }
+
+  /** The message is with WhatsApp: mark it sent and update its application. */
+  private recordSent(msg: OutboxMessage, timing: Timing, multiplier: number): void {
+    const { repo } = this.deps;
     repo.markSent(msg.id);
     if (msg.cold) {
       const coldGapMs = pick(timing.coldGapMin, this.deps.random) * 60_000 * multiplier;
@@ -282,8 +307,47 @@ export class OutboxWorker {
       if (CONVERSATION_KINDS.has(msg.kind)) repo.addMessage(msg.applicationId, "out", msg.body);
       repo.addEvent(msg.applicationId, "bot", "message_sent", `${msg.kind} message sent`);
     }
-    logger.info({ outboxId: msg.id, kind: msg.kind }, "message sent");
-    return "sent";
+  }
+
+  /**
+   * After "typing...", right before the send: anything that would have stopped the
+   * message earlier stops it now too. Undefined: it may go.
+   */
+  private lateCheck(msg: OutboxMessage, timing: Timing, openersAllowed: boolean): OutboxStep | undefined {
+    const { repo, logger } = this.deps;
+    if (this.stopped) return "idle";
+    const block = this.blocked(timing);
+    if (block) {
+      repo.setMeta(BLOCKED_KEY, "1");
+      logger.info({ outboxId: msg.id, block }, "sending stopped while typing: message waits");
+      return block;
+    }
+    const current = repo.getOutbox(msg.id);
+    if (!current || current.sentAt !== null || current.cancelledAt !== null) return "skipped";
+    if (msg.cold ? !this.coldAllowedNow() : !this.warmAllowedNow()) return "waiting";
+    if (msg.kind === "opener" && !openersAllowed) return "waiting";
+    if (msg.applicationId !== null && NEEDS_WAITING_REPLY.has(msg.kind)) {
+      const app = repo.getApplication(msg.applicationId);
+      if (!app || app.state !== "WAITING_REPLY") {
+        repo.deleteOutbox(msg.id);
+        repo.addEvent(msg.applicationId, "bot", "message_dropped", `Did not send the ${msg.kind} message: application is ${app?.state ?? "gone"}`);
+        return "skipped";
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * A message still marked as being sent from before (a crash or restart between
+   * handing it to WhatsApp and recording it) may already have arrived. It is never
+   * sent again on its own: it shows as failed on Status, so someone can check.
+   */
+  private settleInterrupted(): void {
+    const { repo, logger } = this.deps;
+    for (const m of repo.settleInterruptedSends(MAX_SEND_ATTEMPTS, INTERRUPTED_ERROR)) {
+      logger.warn({ outboxId: m.id, kind: m.kind }, "send was interrupted: not sent again, it may already have arrived");
+      if (m.applicationId !== null) repo.addEvent(m.applicationId, "bot", "message_failed", `${m.kind}: ${INTERRUPTED_ERROR}`);
+    }
   }
 
   /** "typing..." on or off. A failure here never stops the message itself. */

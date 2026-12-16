@@ -132,7 +132,7 @@ Thank you, we received your details. We'll review your request soon.
 - **One person, several groups:** one form and one reply count for all their requests.
 - **Blacklist** by phone number or Andrew ID, for every group or one group.
 - **Notices what happens in WhatsApp:** approvals and rejections by an admin, and requests the applicant withdrew.
-- **Safe sending:** one message at a time, random delays (fresh each time), a daily cap, and a 14-day warm-up for a new number. Queued messages survive a restart and are never sent twice.
+- **Safe sending:** one message at a time, random delays (fresh each time), a daily cap, and a 14-day warm-up for a new number. Queued messages survive a restart and are never sent twice: if the bot stops in the moment between WhatsApp taking a message and the bot recording it, that message is not sent again but shows as failed on Status, so you can check the chat. Switching sending off, a pause or the quiet hours also stop a message that is already showing "typing...".
 - **Status page:** WhatsApp connection, each group's health (bot is admin, approval on), the send queue, the next daily run.
 - **Linking from the dashboard:** scan a QR code on the page (or use a pairing code), unlink, link again.
 - **Alerts** to an ntfy topic or any webhook, and an optional WhatsApp message to the owner when someone reaches Needs review.
