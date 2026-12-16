@@ -3,6 +3,7 @@
 import { findMatch, type BlacklistEntry, type BlacklistKind } from "../core/blacklist.ts";
 import { canTransition, isFinal, OPEN_STATES, STATES, type Actor, type State } from "../core/states.ts";
 import { isColdMessage } from "../core/sending.ts";
+import { createHash } from "node:crypto";
 import type { DB } from "./connection.ts";
 
 export type Clock = () => Date;
@@ -122,6 +123,8 @@ export interface OutboxMessage {
   /** Cold: the bot reaches out first (long gaps). Warm: a reply to someone who wrote (goes first). */
   cold: boolean;
   notBefore: string | null;
+  /** Set when the message was cancelled (it will not be sent). */
+  cancelledAt: string | null;
 }
 
 /** An approve or reject waiting for its turn in WhatsApp. */
@@ -265,6 +268,7 @@ function toOutbox(r: Row): OutboxMessage {
     lastError: (r.last_error as string | null) ?? null,
     cold: r.cold === 1,
     notBefore: (r.not_before as string | null) ?? null,
+    cancelledAt: (r.cancelled_at as string | null) ?? null,
   };
 }
 
@@ -482,8 +486,12 @@ export class Repo {
   /**
    * Retention: for closed applications (rejected, expired, cancelled) decided before the cutoff,
    * remove everything personal: name, Andrew ID, year, answers, raw reply, phone, WhatsApp ID,
-   * note, the conversation, field edits, and the free-text details of their events.
-   * The row keeps its state and dates for counts. The blacklist keeps its own copy.
+   * note, the conversation, field edits, the free-text details of their events, the
+   * recipient and text of their outbox messages (one still waiting is cancelled: it's
+   * too late to send), and the WhatsApp ID, notes and message of their approvals and
+   * rejections. The row keeps its state and dates for counts. The blacklist keeps its
+   * own copy. An application whose approval or rejection is still waiting for its turn
+   * in WhatsApp is left for a later day (it needs the WhatsApp ID).
    * Returns how many applications were wiped.
    */
   wipeClosedBefore(cutoffIso: string): number {
@@ -492,10 +500,18 @@ export class Repo {
         this.db
           .prepare(
             `SELECT id FROM applications
-             WHERE state IN ('REJECTED','EXPIRED','CANCELLED') AND decided_at < ? AND requester_jid != ?`,
+             WHERE state IN ('REJECTED','EXPIRED','CANCELLED') AND decided_at < ? AND requester_jid != ?
+               AND NOT EXISTS (SELECT 1 FROM group_ops o WHERE o.application_id = applications.id AND o.done_at IS NULL)`,
           )
           .all(cutoffIso, WIPED) as { id: number }[]
       ).map((r) => r.id);
+      const now = this.nowIso();
+      const wipeOutbox = this.db.prepare(
+        `UPDATE outbox SET to_jid = ?, body = '', last_error = NULL,
+           cancelled_at = CASE WHEN sent_at IS NULL AND cancelled_at IS NULL THEN ? ELSE cancelled_at END
+         WHERE application_id = ?`,
+      );
+      const wipeGroupOps = this.db.prepare("UPDATE group_ops SET requester_jid = ?, detail = NULL, note = NULL, message = NULL, last_error = NULL WHERE application_id = ?");
       const wipeApp = this.db.prepare(
         `UPDATE applications SET name = NULL, andrew_id = NULL, grad_year = NULL, raw_reply = NULL,
            phone = NULL, requester_jid = ?, note = NULL, human_reason = NULL,
@@ -509,6 +525,8 @@ export class Repo {
         wipeEvents.run(id);
         wipeMessages.run(id);
         wipeEdits.run(id);
+        wipeOutbox.run(WIPED, now, id);
+        wipeGroupOps.run(WIPED, id);
       }
       return ids.length;
     })();
@@ -588,7 +606,7 @@ export class Repo {
     const only = (!allowCold ? " AND cold = 0" : !allowWarm ? " AND cold = 1" : "") + (allowOpeners ? "" : ` AND ${KIND_SQL} != 'opener'`);
     const row = this.db
       .prepare(
-        `SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${only}
+        `SELECT * FROM outbox WHERE sent_at IS NULL AND cancelled_at IS NULL AND sending_at IS NULL AND attempts < ? AND (not_before IS NULL OR not_before <= ?)${only}
          ORDER BY cold, id LIMIT 1`,
       )
       .get(maxAttempts, this.nowIso()) as Row | undefined;
@@ -792,11 +810,55 @@ export class Repo {
   }
 
   markSent(id: number): void {
-    this.db.prepare("UPDATE outbox SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?").run(this.nowIso(), id);
+    this.db.prepare("UPDATE outbox SET sent_at = ?, sending_at = NULL, attempts = attempts + 1, last_error = NULL WHERE id = ?").run(this.nowIso(), id);
   }
 
   markFailed(id: number, error: string): void {
-    this.db.prepare("UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?").run(error.slice(0, 500), id);
+    this.db.prepare("UPDATE outbox SET sending_at = NULL, attempts = attempts + 1, last_error = ? WHERE id = ?").run(error.slice(0, 500), id);
+  }
+
+  /**
+   * Right before a message goes to WhatsApp: mark it as being sent, but only if it
+   * is still waiting (not sent, not cancelled, not deleted, not already being sent).
+   * False: it changed since it was picked, so it must not go.
+   */
+  claimSending(id: number): boolean {
+    return (
+      this.db
+        .prepare("UPDATE outbox SET sending_at = ? WHERE id = ? AND sent_at IS NULL AND cancelled_at IS NULL AND sending_at IS NULL")
+        .run(this.nowIso(), id).changes === 1
+    );
+  }
+
+  /**
+   * Messages left marked as being sent by a crash or restart: they may already have
+   * arrived, so they are never sent again on their own. Each one is given up on
+   * (it shows as failed on Status, with `error`). Returns them.
+   */
+  settleInterruptedSends(maxAttempts: number, error: string): OutboxMessage[] {
+    return this.db.transaction(() => {
+      const rows = (this.db.prepare("SELECT * FROM outbox WHERE sending_at IS NOT NULL AND sent_at IS NULL").all() as Row[]).map(toOutbox);
+      const settle = this.db.prepare("UPDATE outbox SET sending_at = NULL, attempts = MAX(attempts, ?), last_error = ? WHERE id = ?");
+      for (const m of rows) settle.run(maxAttempts, error.slice(0, 500), m.id);
+      return rows;
+    })();
+  }
+
+  /**
+   * Remember an incoming WhatsApp message by its chat and WhatsApp message ID (as a
+   * hash: nothing personal is stored). True the first time, false for a repeat.
+   * Forgets entries older than 30 days.
+   */
+  markIncomingSeen(chatJid: string, waMessageId: string): boolean {
+    const now = this.now();
+    const key = createHash("sha256").update(`${chatJid}\n${waMessageId}`).digest("hex");
+    this.db.prepare("DELETE FROM seen_incoming WHERE received_at < ?").run(new Date(now.getTime() - 30 * 86_400_000).toISOString());
+    return this.db.prepare("INSERT OR IGNORE INTO seen_incoming (key, received_at) VALUES (?, ?)").run(key, now.toISOString()).changes === 1;
+  }
+
+  /** Run several writes as one: all of them happen, or none. */
+  inTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
   }
 
   deleteOutbox(id: number): void {

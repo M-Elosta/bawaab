@@ -50,7 +50,7 @@ flowchart TD
 5. The reviewer opens Applicant #1 on the dashboard, sees the checks (no warnings), opens the CMU directory, finds a current student with a matching name and class year, and presses **Approve**, then **Confirm**.
 6. A random 20 minutes to 4 hours later (in the morning if that would be at night), Bawwab approves the request in WhatsApp and Test Student is added to the group. WhatsApp tells them itself; the bot sends a welcome message only if you switch that on.
 
-Each morning after Fajr (the dawn prayer, calculated for your location) the bot catches up on requests it missed while offline, closes requests past the deadline (people who never replied are rejected without a message; there are no reminders), deletes old personal data, and sends the owner a one-line summary on WhatsApp (after the quiet hours).
+Whenever WhatsApp connects or reconnects, the bot catches up on join requests it missed while disconnected. Each morning after Fajr (the dawn prayer, calculated for your location) it catches up again, closes requests past the deadline (people who never replied are rejected without a message; there are no reminders), deletes old personal data, and sends the owner a one-line summary on WhatsApp (after the quiet hours).
 
 ## Screenshots
 
@@ -132,7 +132,7 @@ Thank you, we received your details. We'll review your request soon.
 - **One person, several groups:** one form and one reply count for all their requests.
 - **Blacklist** by phone number or Andrew ID, for every group or one group.
 - **Notices what happens in WhatsApp:** approvals and rejections by an admin, and requests the applicant withdrew.
-- **Safe sending:** one message at a time, random delays (fresh each time), a daily cap, and a 14-day warm-up for a new number. Queued messages survive a restart and are never sent twice.
+- **Safe sending:** one message at a time, random delays (fresh each time), a daily cap, and a 14-day warm-up for a new number. Queued messages survive a restart and are never sent twice: if the bot stops in the moment between WhatsApp taking a message and the bot recording it, that message is not sent again but shows as failed on Status, so you can check the chat. Switching sending off, a pause or the quiet hours also stop a message that is already showing "typing...".
 - **Status page:** WhatsApp connection, each group's health (bot is admin, approval on), the send queue, the next daily run.
 - **Linking from the dashboard:** scan a QR code on the page (or use a pairing code), unlink, link again.
 - **Alerts** to an ntfy topic or any webhook, and an optional WhatsApp message to the owner when someone reaches Needs review.
@@ -148,7 +148,7 @@ Thank you, we received your details. We'll review your request soon.
 - **Applicant text is never trusted.** It is escaped everywhere, length-capped, stored with parameterized SQL only, and never passed to a shell. The dashboard's Content Security Policy forbids all scripts.
 - **Prompt injection is expected.** Applicants are "Applicant #N" everywhere. Their text never appears in lists, buttons, titles, confirm pages, history or the daily summary. On the application page it appears only between small `⟦CODE⟧ start` and `⟦CODE⟧ end` markers whose code changes on every page load, and marker-like text is stripped from what they typed so they can't fake an end marker.
 - **Student ID numbers are never stored.** Any run of 6 or more digits in an applicant's message is removed before it's saved.
-- **Personal data is deleted on a schedule.** For people who were rejected, expired or cancelled, everything personal (answers, messages, phone number, WhatsApp ID, notes, field edits) is wiped after `RETENTION_DAYS` (30 by default); the row keeps only its state and dates for the counts. Approved members' details are kept so you know who was let in. **The default intro tells applicants their details are deleted within 30 days of a decision: if you keep approved members' details, change that line in each group's intro to say so.**
+- **Personal data is deleted on a schedule.** For people who were rejected, expired or cancelled, everything personal (answers, messages, phone number, WhatsApp ID, notes, field edits, and the recipient and text of every message the bot sent or queued for them) is wiped after `RETENTION_DAYS` (30 by default); the row keeps only its state and dates for the counts. A message still waiting by then is cancelled, and one whose rejection is still waiting its turn in WhatsApp is wiped once that's done. Approved members' details are kept so you know who was let in. **The default intro tells applicants their details are deleted within 30 days of a decision: if you keep approved members' details, change that line in each group's intro to say so.**
 - **`data/` must stay private.** It holds `data/auth/` (the bot's WhatsApp login: anyone who copies it can use the number) and `data/bawwab.db` (the database). It is created owner-only (`chmod 700`), never committed, never exported, and any backup must be private and encrypted.
 - **Tell applicants** how their details are used, for example in the group description.
 

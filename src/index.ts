@@ -1,4 +1,5 @@
 // Boot: config, data folder, database, bot, outbox worker, dashboard, daily job.
+import { CatchUp } from "./bot/catch-up.ts";
 import { Bot } from "./bot/handlers.ts";
 import { OutboxWorker } from "./bot/outbox.ts";
 import { BaileysWhatsApp } from "./bot/whatsapp-baileys.ts";
@@ -34,7 +35,11 @@ logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "dat
 let bot: Bot | undefined;
 let settings: Settings | undefined;
 let protection: Protection | undefined;
-let reconciledAtStartup = false;
+// After every connect (not only the first): pick up join requests missed while disconnected.
+const catchUp = new CatchUp(
+  async () => bot?.reconcile(),
+  (err) => logger.error({ err }, "catching up after a connect failed"),
+);
 
 const wa = new BaileysWhatsApp({
   authDir: AUTH_DIR,
@@ -56,10 +61,7 @@ const wa = new BaileysWhatsApp({
     async onConnected() {
       // After every (re)connect, no cold messages for 15 minutes.
       protection?.onConnected();
-      if (!reconciledAtStartup && bot) {
-        reconciledAtStartup = true;
-        await bot.reconcile();
-      }
+      await catchUp.onConnected();
     },
   },
 });

@@ -23,6 +23,8 @@ export interface IncomingText {
   text: string;
   /** WhatsApp's reference to this message, to mark it as read later. Opaque outside the adapter. */
   ref?: unknown;
+  /** WhatsApp's own ID for this message (unique within the chat): a repeat delivery is ignored. */
+  id?: string | undefined;
 }
 
 export interface Person {

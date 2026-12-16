@@ -324,6 +324,14 @@ export class Protection implements SendGuard {
 
   // ── What the outbox and the group-operation queue ask ──
 
+  /** A few words for the top bar while sending is paused, or undefined. */
+  pauseLabel(): string | undefined {
+    if (this.gate) return "waiting for Start sending";
+    if (this.manualOff) return "sending off";
+    if (this.paused) return "sending paused (ban risk)";
+    return undefined;
+  }
+
   pausedReason(): string | undefined {
     if (this.gate) return "Sending paused until you press Start sending.";
     if (this.manualOff) return "Sending is turned off on the Status page.";

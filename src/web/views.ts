@@ -21,6 +21,8 @@ export interface PageContext {
   role?: Role | undefined;
   /** WhatsApp connection state, for the status badge. */
   linkState?: LinkState | undefined;
+  /** What's switched off or paused while connected (for the badge), e.g. ["sending off", "replies off"]. */
+  halted?: string[] | undefined;
   /** Applications waiting on a decision (Needs review + Needs a human). */
   waiting?: number | undefined;
   /** This page load's untrusted-text marker code, on pages that show applicant text. */
@@ -103,7 +105,9 @@ export function pageTitle(title: string, waiting: number | undefined): string {
   return `${waiting ? `(${waiting}) ` : ""}${title} · Bawwab`;
 }
 
-function botBadge(state: LinkState | undefined): Html {
+/** Connected isn't the same as running: a pause or a switch turned off shows too. */
+function botBadge(state: LinkState | undefined, halted: string[] = []): Html {
+  if (state === "connected" && halted.length > 0) return html`<span class="bot warn" role="status">Bot connected: ${halted.join(", ")}</span>`;
   if (state === "connected") return html`<span class="bot ok" role="status">Bot running</span>`;
   if (state === "connecting") return html`<span class="bot warn" role="status">Bot reconnecting</span>`;
   return html`<span class="bot down" role="status">Bot offline</span>`;
@@ -129,7 +133,7 @@ ${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshS
   <a href="/status">Status</a>
   ${ctx.role === "user" ? html`<a href="/settings">Settings</a>` : ""}
   <span class="right">
-    ${botBadge(ctx.linkState)}
+    ${botBadge(ctx.linkState, ctx.halted)}
     <span class="role">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</span>
     <form method="post" action="/logout"><button type="submit">Log out</button></form>
   </span>`
