@@ -64,7 +64,7 @@ export const NEXT_GROUP_OP_KEY = "next_group_op_at";
 /** What the bot asks the anti-ban protections (src/protection.ts). */
 export interface BotProtection {
   pausedReason(): string | undefined;
-  /** Nothing goes out until then (15 minutes after a connect, restart or "Start sending"). */
+  /** Nothing goes out until then (the random wait after a connect, restart or "Start sending"). */
   allBlockedUntil?(): Date | undefined;
   onGroupOpError(code: GroupOpErrorCode): void;
 }
@@ -417,6 +417,12 @@ export class Bot {
 
       if (app.state === "WAITING_REPLY") {
         const replied = app.repliedAt ? {} : { repliedAt: repo.now().toISOString() };
+        // Already decided (approve or reject waiting its random time): keep the message,
+        // but don't ask for the form again or move them to review.
+        if (repo.pendingGroupOpFor(app.id)) {
+          repo.updateApplication(app.id, replied);
+          continue;
+        }
         const formStarted = !!app.introSentAt || repo.hasUnsent(app.id, "form") || repo.hasUnsent(app.id, "intro");
         // They wrote first (or answered the opener): the opener is no longer needed.
         if (!formStarted && repo.cancelUnsentFor(app.id, ["opener"]) > 0) repo.addEvent(app.id, "bot", "opener_cancelled", null);
@@ -458,6 +464,11 @@ export class Bot {
     const receivedSent = new Map<string, number>(); // requester -> application that got "received"
     for (const app of repo.listQuietDone()) {
       if (this.inFlight.has(app.id)) continue;
+      // Decided while they were quiet: the decision stands, no "received".
+      if (repo.pendingGroupOpFor(app.id)) {
+        repo.updateApplication(app.id, { quietUntil: null });
+        continue;
+      }
       // Not yet: they haven't answered the form (it may not even be sent yet). Their next message restarts the wait.
       if (!this.readyForReview(app)) {
         repo.updateApplication(app.id, { quietUntil: null });
@@ -689,27 +700,26 @@ export class Bot {
   groupOpWaitUntil(): Date | undefined {
     const { repo } = this.deps;
     const now = repo.now().getTime();
-    let times: number[] = [];
-    try {
-      times = JSON.parse(repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as number[];
-    } catch {
-      times = [];
-    }
     const next = repo.getMeta(NEXT_GROUP_OP_KEY);
-    const until = groupOpWaitUntil(now, times, next ? new Date(next).getTime() : undefined);
+    const until = groupOpWaitUntil(now, this.groupOpTimes(), next ? new Date(next).getTime() : undefined);
     return until === undefined ? undefined : new Date(until);
+  }
+
+  /** When the last group operations reached WhatsApp (ms), as stored. */
+  private groupOpTimes(): number[] {
+    try {
+      const times = JSON.parse(this.deps.repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as unknown;
+      return Array.isArray(times) ? times.filter((t): t is number => typeof t === "number") : [];
+    } catch {
+      return [];
+    }
   }
 
   /** Remember that an operation reached WhatsApp: it counts in the 10-minute window, and the next one waits 30 to 120 s. */
   private noteGroupOpRan(): void {
     const { repo } = this.deps;
     const now = repo.now().getTime();
-    let times: number[] = [];
-    try {
-      times = JSON.parse(repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as number[];
-    } catch {
-      times = [];
-    }
+    let times = this.groupOpTimes();
     times = [...times.filter((t) => now - t < GROUP_OP_LIMIT.windowMs), now];
     repo.setMeta(GROUP_OP_TIMES_KEY, JSON.stringify(times));
     const gap = this.deps.settings.timing().groupOpGapSec;
@@ -729,7 +739,7 @@ export class Bot {
     target: State,
     opts: { actor: Actor; action: string; detail?: string | null; note?: string | null; message?: string | null },
   ): Promise<DecisionResult> {
-    const { repo, wa } = this.deps;
+    const { repo } = this.deps;
     const app = repo.getApplication(applicationId);
     if (!app) return { ok: false, cancelled: false, error: "This application does not exist." };
     if (!TRANSITIONS[app.state].includes(target)) {

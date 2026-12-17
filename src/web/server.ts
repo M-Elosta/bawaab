@@ -4,7 +4,7 @@ import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Bot } from "../bot/handlers.ts";
 import QRCode from "qrcode";
-import { MAX_SEND_ATTEMPTS, NEXT_COLD_KEY, NEXT_WARM_KEY, nextDueAt, sentTodayCount } from "../bot/outbox.ts";
+import { latest, MAX_SEND_ATTEMPTS, NEXT_COLD_KEY, NEXT_WARM_KEY, nextDueAt, sentTodayCount } from "../bot/outbox.ts";
 import { projectSends, quietHoursEnd } from "../core/sending.ts";
 import { kindLabel } from "../core/history.ts";
 import { phoneFromPnJid, type GroupInfo, type WhatsApp } from "../bot/whatsapp.ts";
@@ -110,9 +110,6 @@ export type Env = { Variables: { role: Role } };
 const MAX_NOTE = 1000;
 
 const DONE_MESSAGES: Record<string, string> = {
-  approve: "Approved. They are being added to the group.",
-  reject: "Rejected.",
-  reject_blacklist: "Rejected and blacklisted.",
   needs_human: "Marked as needing a human.",
   queued: "Decided. It goes to WhatsApp after a random wait (never instant, never in the quiet hours), then within WhatsApp's limit of 3 per 10 minutes. It will be done automatically; the time is shown below.",
   note: "Note saved.",
@@ -303,9 +300,14 @@ export function createApp(deps: WebDeps): Hono<Env> {
           tab === "waiting"
             ? new Map(
                 applications.map((a) => {
-                  // Already closed by the bot, waiting its random time before WhatsApp is told.
+                  // Already decided (by the bot at the deadline, or by you), waiting its random time before WhatsApp is told.
                   const op = repo.pendingGroupOpFor(a.id);
-                  if (op) return [a.id, `Time's up. ${op.action === "reject" ? "Rejection" : "Approval"} waiting its random time, about ${formatLocal(op.notBefore ?? op.createdAt, config.TZ)}`];
+                  if (op) {
+                    const about = `waiting its random time, about ${formatLocal(op.notBefore ?? op.createdAt, config.TZ)}`;
+                    if (op.eventAction === "expired") return [a.id, `Time's up. Rejection ${about}`];
+                    const who = op.actor === "agent" ? "the AI agent" : "you";
+                    return [a.id, `${op.action === "reject" ? "Rejected" : "Approved"} by ${who}, ${about}`];
+                  }
                   return [a.id, timeLeftText(a, now, timing.replyDeadlineHours, off, receivingOff)];
                 }),
               )
@@ -703,7 +705,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       startAt: quietEnd ?? startAt,
       afterPause: gated || !!p?.pausedReason() || (!!hold && hold > now) || !!quietEnd || !!repo.getMeta("outbox_blocked"),
       nextWarmAt: meta(NEXT_WARM_KEY),
-      nextColdAt: latest(meta(NEXT_COLD_KEY), p?.coldBlockedUntil()),
+      nextColdAt: latest([meta(NEXT_COLD_KEY), p?.coldBlockedUntil()]),
       warmGapMin: mid(timing.warmDelayMin),
       coldGapMin: mid(timing.coldGapMin),
       firstColdMin: mid(timing.releaseColdMin),
@@ -920,7 +922,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
       intro2: t("intro2"),
       intro3: t("intro3"),
       openers: typeof b.openers === "string" ? parseOpeners(str(b.openers, 4000)) : undefined,
-      reminder: t("reminder"),
+      // No longer on the page (reminders aren't sent): keep what's saved.
+      reminder: b.reminder === undefined ? found.conf.texts.reminder : t("reminder"),
       received: t("received"),
       alsoReceived: t("alsoReceived"),
       approved: { on: b.approved_on === "1", text: t("approved") },
@@ -1176,11 +1179,6 @@ export function createApp(deps: WebDeps): Hono<Env> {
     if (result.ok) return { ok: true, queued: result.queued };
     return { ok: false, error: result.error, status: result.cancelled ? 409 : 502 };
   }
-}
-
-function latest(...ds: (Date | undefined)[]): Date | undefined {
-  const valid = ds.filter((d): d is Date => !!d);
-  return valid.length ? valid.reduce((a, b) => (b > a ? b : a)) : undefined;
 }
 
 export function startServer(app: Hono<Env>, host: string, port: number, logger: Logger): ServerType {

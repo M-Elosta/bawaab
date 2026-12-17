@@ -44,7 +44,7 @@ export interface SendGuard {
   gapMultiplier(): number;
   /** Cold messages wait until this time (reach-out lock), or undefined. */
   coldBlockedUntil(): Date | undefined;
-  /** Every message waits until this time (15 minutes after a connect or restart), or undefined. */
+  /** Every message waits until this time (the random wait after a connect or restart), or undefined. */
   allBlockedUntil?(): Date | undefined;
   /** A send failed: a warning sign for the ban-risk score. */
   onSendFailed?(error: string): void;
@@ -387,7 +387,8 @@ export class OutboxWorker {
   }
 }
 
-function latest(times: (Date | undefined)[]): Date | undefined {
+/** The latest of these times (ignoring missing and invalid ones), or undefined. */
+export function latest(times: (Date | undefined)[]): Date | undefined {
   const valid = times.filter((d): d is Date => !!d && !Number.isNaN(d.getTime()));
   return valid.length ? valid.reduce((a, b) => (b > a ? b : a)) : undefined;
 }

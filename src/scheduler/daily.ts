@@ -71,6 +71,8 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
   const off = deps.settings.receiveOffPeriods?.() ?? [];
   for (const app of receivingOff ? [] : repo.listApplications("WAITING_REPLY")) {
     if (!enabled(app.groupJid)) continue;
+    // Already decided by hand (waiting its random time): leave it alone.
+    if (repo.pendingGroupOpFor(app.id)) continue;
     const deadline = timing.replyDeadlineHours;
     if (isExpired(app, now, deadline, off)) {
       const result = await bot.decide(app.id, "reject", "EXPIRED", {

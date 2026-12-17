@@ -59,7 +59,7 @@ const wa = new BaileysWhatsApp({
     onDisconnected: (statusCode) => protection?.onDisconnected(statusCode),
     onReachoutLock: (update) => protection?.onReachoutLock(update),
     async onConnected() {
-      // After every (re)connect, no cold messages for 15 minutes.
+      // After every (re)connect, nothing goes out for the random wait on the Timing page.
       protection?.onConnected();
       await catchUp.onConnected();
     },
@@ -105,7 +105,7 @@ daily.start();
 
 const server = startServer(createApp({ repo, bot, wa, settings, config, logger, protection }), config.HOST, config.PORT, logger);
 
-// Before connecting: nothing goes out for 15 minutes, and intros or reminders still
+// Before connecting: nothing goes out for the random wait after a connect, and intros or reminders still
 // queued from before are cancelled (they would go to people who haven't written).
 protection.onStart();
 bot.cancelQueuedColdOnStart();

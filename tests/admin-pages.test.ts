@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { nextDailyRun } from "../src/scheduler/fajr.ts";
-import { createApp } from "../src/web/server.ts";
 import { GROUP, setup } from "./helpers.ts";
 
 const NEW_GROUP = "120363999999999999@g.us";
@@ -227,6 +226,13 @@ describe("/settings: groups", () => {
     expect(g.name).toBe("The Test Group");
     expect(g.texts.approved).toEqual({ on: true, text: "Welcome to {GROUP_NAME}" });
     expect(g.texts.expired.on).toBe(false);
+    // The page no longer has the reminder: saving without it keeps the saved one.
+    const again = await post(`/settings/groups/${encodeURIComponent(GROUP)}`, {
+      name: "The Test Group", intro: "Hi, joining {GROUP_NAME}?\n{FORM}", received: "Got it", alsoReceived: "Also {GROUP_NAME}",
+      approved: "Welcome to {GROUP_NAME}", approved_on: "1", rejected: "No", expired: "Closed",
+    });
+    expect(again.status).toBe(303);
+    expect(t.settings.groups.get(GROUP)!.texts.reminder).toBe("Reminder for {GROUP_NAME}");
     const form = await post(`/settings/groups/${encodeURIComponent(GROUP)}/form`, { count: "1", id_0: "", label_0: "Your name", type_0: "text" });
     expect(form.status).toBe(303);
     expect(t.settings.groups.formFor(GROUP)).toEqual([{ id: "your_name", label: "Your name", type: "text" }]);

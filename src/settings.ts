@@ -10,7 +10,7 @@ import { Groups, type GroupDirectory } from "./groups.ts";
 
 type SettingsConfig = Pick<
   Config,
-  "GROUP_JID" | "GROUP_NAME" | "SEND_DELAY_MIN_SEC" | "SEND_DELAY_MAX_SEC" | "REMINDER_AFTER_HOURS" | "REPLY_DEADLINE_HOURS" | "MAX_MESSAGES_PER_DAY"
+  "GROUP_JID" | "GROUP_NAME" | "SEND_DELAY_MIN_SEC" | "SEND_DELAY_MAX_SEC" | "REPLY_DEADLINE_HOURS" | "MAX_MESSAGES_PER_DAY"
 >;
 
 /** What the bot reads from settings while it works. */
@@ -48,11 +48,8 @@ export class Settings implements BotSettings {
   defaultTiming(): Timing {
     const c = this.config;
     return {
-      introDelaySec: { min: c.SEND_DELAY_MIN_SEC, max: c.SEND_DELAY_MAX_SEC },
       quietMin: { min: 2, max: 4 },
       gapSec: { min: Math.max(5, c.SEND_DELAY_MIN_SEC), max: Math.max(5, c.SEND_DELAY_MAX_SEC) },
-      reminderAfterHours: c.REMINDER_AFTER_HOURS,
-      reminderCount: 1,
       replyDeadlineHours: c.REPLY_DEADLINE_HOURS,
       maxPerDay: c.MAX_MESSAGES_PER_DAY,
       ...structuredClone(SENDING_DEFAULTS),

@@ -4,7 +4,7 @@
 //
 // Based on the idea of src/reconnectThrottle.ts from
 // baileys-antiban by Kobus Wentzel (MIT License, see THIRD_PARTY_NOTICES). Rewritten as a simple hold:
-// every message waits 15 minutes. No timers, network calls, file reads or
+// every message waits until the hold ends. No timers, network calls, file reads or
 // environment variables. Pure. The program picks a random hold (20 minutes to an
 // hour by default, on the Timing page) and passes it in; 15 minutes if it doesn't.
 

@@ -28,7 +28,6 @@ describe("parseConfig", () => {
     expect(c.LAT).toBe(25.2854);
     expect(c.LNG).toBe(51.531);
     expect(c.FAJR_OFFSET_MINUTES).toBe(0);
-    expect(c.REMINDER_AFTER_HOURS).toBe(24);
     expect(c.REPLY_DEADLINE_HOURS).toBe(72);
     expect(c.RETENTION_DAYS).toBe(30);
     expect(c.MAX_MESSAGES_PER_DAY).toBe(60);
@@ -99,9 +98,8 @@ describe("parseConfig", () => {
     expect(msg).toContain("SEND_DELAY_MIN_SEC: must not be larger than SEND_DELAY_MAX_SEC");
   });
 
-  it("rejects a reminder that would come after the deadline", () => {
-    const msg = errorOf({ ...valid, REMINDER_AFTER_HOURS: "72", REPLY_DEADLINE_HOURS: "72" });
-    expect(msg).toContain("REMINDER_AFTER_HOURS:");
+  it("ignores REMINDER_AFTER_HOURS from an old .env (reminders were removed)", () => {
+    expect(() => parseConfig({ ...valid, REMINDER_AFTER_HOURS: "72", REPLY_DEADLINE_HOURS: "72" })).not.toThrow();
   });
 
   it("accepts a directory URL with or without {ANDREW_ID}", () => {

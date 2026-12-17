@@ -508,7 +508,6 @@ export function formatSeconds(total: number): string {
 
 function rangeInputs(
   key:
-    | "introDelaySec"
     | "quietMin"
     | "gapSec"
     | "coldGapMin"
@@ -590,7 +589,7 @@ export function timingPage(
       <input id="quietEnd" name="quietEnd" type="time" value="${t.quietHours.end}" required>
       <p><small>Messages due in this time wait and go out after it ends, spread out with the normal gaps. Make both times the same for no quiet hours.</small></p>
     </fieldset>
-    ${rangeInputs("coldGapMin", "Gap between cold messages: intros and reminders, to people who haven't written to the bot (minutes)", t.coldGapMin)}
+    ${rangeInputs("coldGapMin", "Gap between cold messages: openers, to people who haven't written to the bot (minutes)", t.coldGapMin)}
     <p><small>Now ${formatMinutes(t.coldGapMin.min)} to ${formatMinutes(t.coldGapMin.max)}.</small></p>
     ${rangeInputs("warmDelayMin", "Delay before a warm message: replies to someone who wrote to the bot, like \"received\" and your messages from the dashboard (minutes)", t.warmDelayMin)}
     <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones, and never closer than this to each other.</small></p>
@@ -699,11 +698,10 @@ ${
 }
 ${formSection(conf.form, `/settings/groups/${jid}/form`)}
 <details>
-  <summary>More messages: intro versions, reminder, also received, approved, rejected, expired</summary>
+  <summary>More messages: intro versions, also received, approved, rejected, expired</summary>
   <p><small>Up to two more versions of the intro, worded differently. Each applicant gets one of the versions in use, picked at random, so not everyone receives the exact same text. Leave a version empty to not use it. Each version must contain {FORM}.</small></p>
   ${area("intro2", 8, true)}
   ${area("intro3", 8, true)}
-  ${area("reminder", 6, true)}
   ${area("alsoReceived", 2, true)}
   ${optional("approved")}
   ${optional("rejected")}

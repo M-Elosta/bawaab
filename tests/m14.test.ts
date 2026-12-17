@@ -201,7 +201,14 @@ describe("import", () => {
     const a = setup();
     const g = a.settings.groups.get(GROUP)!;
     a.settings.groups.save(GROUP, { name: "Old Server Group", texts: { ...g.texts, approved: { on: true, text: "Welcome to {GROUP_NAME}" } } });
-    a.settings.setTiming({ ...a.settings.timing(), maxPerDay: 33 });
+    a.settings.setTiming({
+      ...a.settings.timing(),
+      maxPerDay: 33,
+      quietHours: { start: "22:00", end: "07:30" },
+      decisionDelayMin: { min: 60, max: 300 },
+      afterConnectMin: { min: 30, max: 90 },
+      openersPerDay: 7,
+    });
     const exported = await (await a.web().request("/export/settings.json")).text();
 
     const b = setup({ env: { GROUP_JID: "", GROUP_NAME: "" } });
@@ -211,7 +218,28 @@ describe("import", () => {
     const id = /action="\/import\/(\d+)\/apply"/.exec(page)![1];
     await b.web().request(`/import/${id}/apply`, { method: "POST", headers: SAME });
     expect(b.settings.groups.get(GROUP)).toMatchObject({ enabled: true, name: "Old Server Group", texts: { approved: { on: true, text: "Welcome to {GROUP_NAME}" } } });
-    expect(b.settings.timing().maxPerDay).toBe(33);
+    expect(b.settings.timing()).toMatchObject({
+      maxPerDay: 33,
+      // The newer settings come across too, not only the first few.
+      quietHours: { start: "22:00", end: "07:30" },
+      decisionDelayMin: { min: 60, max: 300 },
+      afterConnectMin: { min: 30, max: 90 },
+      openersPerDay: 7,
+    });
+  });
+
+  it("imports an old settings file that still has the intro delay and reminders", () => {
+    const old = JSON.stringify({
+      format: "bawwab-settings",
+      version: 2,
+      groups: [],
+      timing: { introDelaySec: { min: 20, max: 90 }, quietMin: { min: 2, max: 4 }, gapSec: { min: 20, max: 90 }, reminderAfterHours: 40, reminderCount: 3, replyDeadlineHours: 72, maxPerDay: 50 },
+    });
+    const r = parseImportFile(old);
+    expect(r.kind).toBe("settings");
+    if (r.kind !== "settings") return;
+    expect(r.skipped).toEqual([]);
+    expect(r.settings.timing).toMatchObject({ maxPerDay: 50, replyDeadlineHours: 72, quietHours: { start: "23:00", end: "08:00" } });
   });
 
   it("refuses files that aren't Bawwab exports, and the AI agent", async () => {

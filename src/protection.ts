@@ -242,8 +242,8 @@ export class Protection implements SendGuard {
   }
 
   /**
-   * "Start sending" (user only): opens the gate; nothing goes out for 15 more
-   * minutes. A ban-risk pause from before (the logout itself scores high) is
+   * "Start sending" (user only): opens the gate; nothing goes out for the
+   * random wait after a connect (Timing page, 20 to 60 minutes by default). A ban-risk pause from before (the logout itself scores high) is
    * cleared too, if the score is now below 40, so one button is enough.
    */
   startSending(): void {
@@ -371,15 +371,19 @@ export class Protection implements SendGuard {
     };
   }
 
-  /** "Resume sending" (user only): works only when the score is below 40. */
+  /**
+   * "Resume sending" (user only): works only when the score is below 40. Like
+   * Start sending, nothing goes out for a while first, then slowly, one by one.
+   */
   resume(): { ok: true } | { ok: false; error: string } {
     const s = this.health.getStatus();
     if (s.score >= RESUME_BELOW) return { ok: false, error: `The ban risk score is ${s.score}. Sending can be resumed once it is below ${RESUME_BELOW}.` };
     if (!this.paused) return { ok: true };
     this.paused = undefined;
+    this.hold.onReconnect(this.holdMs());
     this.save();
     this.logger.info({ score: s.score }, "sending resumed");
-    this.send(`Bawwab: sending resumed from the dashboard (ban risk ${s.risk}, score ${s.score}).`);
+    this.send(`Bawwab: sending resumed from the dashboard (ban risk ${s.risk}, score ${s.score}). Nothing goes out for ${this.holdMinutes()} minutes, then messages go out slowly, one by one.`);
     return { ok: true };
   }
 }

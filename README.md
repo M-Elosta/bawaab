@@ -320,7 +320,7 @@ Set `DASHBOARD_URL=https://your-server.your-tailnet.ts.net:9443`. Requests then 
 | `GROUP_JID`, `GROUP_NAME` | blank | Optional. On the very first start, this group is switched on. After that, groups are managed in Settings. |
 | `LAT`, `LNG` | Doha | Coordinates used to calculate Fajr. |
 | `FAJR_OFFSET_MINUTES` | `0` | Run the daily job this many minutes after (or before, if negative) Fajr. |
-| `REMINDER_AFTER_HOURS`, `REPLY_DEADLINE_HOURS`, `MAX_MESSAGES_PER_DAY`, `SEND_DELAY_MIN_SEC`, `SEND_DELAY_MAX_SEC` | 24, 72, 60, 20, 90 | First-run defaults for the timing. Change them in **Settings > Timing**. |
+| `REPLY_DEADLINE_HOURS`, `MAX_MESSAGES_PER_DAY`, `SEND_DELAY_MIN_SEC`, `SEND_DELAY_MAX_SEC` | 72, 60, 20, 90 | First-run defaults for the timing. Change them in **Settings > Timing**. |
 | `RETENTION_DAYS` | `30` | Wipe personal data of rejected, expired and cancelled applications after this many days. |
 | `HOST`, `PORT` | `127.0.0.1`, `8080` | Where the dashboard listens. Leave `HOST` alone; the compose file sets what the container needs. |
 | `TZ` | `Asia/Qatar` | Time zone used to show times and count days. |

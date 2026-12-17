@@ -9,23 +9,17 @@ export interface Range {
 }
 
 export interface Timing {
-  /** Seconds between a join request and the intro. */
-  introDelaySec: Range;
   /** Minutes of quiet after the applicant's last message before moving to review. */
   quietMin: Range;
   /** Seconds between two outgoing messages. */
   gapSec: Range;
-  /** Hours after the intro for the first reminder; reminder k is due at k times this. */
-  reminderAfterHours: number;
-  /** How many reminders (0 to 3). */
-  reminderCount: number;
-  /** Hours after the intro before an applicant who never replied is expired. */
+  /** Hours after the opener before an applicant who never replied is expired. */
   replyDeadlineHours: number;
   /** Most messages sent per day. */
   maxPerDay: number;
   /** No outgoing messages from `start` to `end` (local "HH:MM"). Equal times: no quiet hours. */
   quietHours: { start: string; end: string };
-  /** Minutes between two cold messages (intros, reminders: people who haven't messaged the bot). */
+  /** Minutes between two cold messages (openers: people who haven't messaged the bot). */
   coldGapMin: Range;
   /** Minutes a warm message (a reply to someone who messaged the bot) waits before it goes out, and between two of them. */
   warmDelayMin: Range;
@@ -91,11 +85,8 @@ const NEWER_NUMBERS = ["openersPerDayNew", "openersPerDay", "newNumberDays"] as 
 // Big values are fine (many minutes or hours, in the same unit). No random wait
 // can be zero: every delay that decides when something goes out starts at 1 or more.
 export const TIMING_LIMITS = {
-  introDelaySec: { min: 0, max: 3600 },
   quietMin: { min: 1, max: 10080 },
   gapSec: { min: 5, max: 86400 },
-  reminderAfterHours: { min: 1, max: 168 },
-  reminderCount: { min: 0, max: 3 },
   replyDeadlineHours: { min: 6, max: 720 },
   maxPerDay: { min: 1, max: 1000 },
   // Cold messages (to people who haven't written) are always at least an hour apart.
@@ -173,11 +164,8 @@ export function parseClock(v: string): number | undefined {
 export type TimingResult = { ok: true; timing: Timing } | { ok: false; errors: string[] };
 
 const LABELS: Record<keyof Timing, string> = {
-  introDelaySec: "Delay before the intro (seconds)",
   quietMin: "Quiet period after their last message (minutes)",
   gapSec: "Gap between outgoing messages (seconds)",
-  reminderAfterHours: "Hours before the first reminder",
-  reminderCount: "Reminders",
   replyDeadlineHours: "Close requests after (hours)",
   maxPerDay: "Messages a day",
   quietHours: "Quiet hours",
@@ -211,14 +199,10 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     if (n < lim.min || n > lim.max) errors.push(`${label}: must be between ${lim.min} and ${lim.max}.`);
     return n;
   };
-  const range = (key: "introDelaySec" | "quietMin" | "gapSec" | (typeof NEWER_RANGES)[number]): Range => {
+  const range = (key: "quietMin" | "gapSec" | (typeof NEWER_RANGES)[number]): Range => {
     // Ranges added later: missing from a form or an old export means the default.
     if ((NEWER_RANGES as readonly string[]).includes(key) && input[`${key}_min`] === undefined && input[`${key}_max`] === undefined) {
       return { ...SENDING_DEFAULTS[key as (typeof NEWER_RANGES)[number]] };
-    }
-    // The intro delay is no longer used (the opener has its own delay) and no longer on the Timing page.
-    if (key === "introDelaySec" && input.introDelaySec_min === undefined && input.introDelaySec_max === undefined) {
-      return { min: 20, max: 90 };
     }
     const lim = TIMING_LIMITS[key];
     const r = { min: num(`${key}_min`, `${LABELS[key]}, from`, lim), max: num(`${key}_max`, `${LABELS[key]}, to`, lim) };
@@ -236,13 +220,8 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     return out;
   };
   const timing: Timing = {
-    introDelaySec: range("introDelaySec"),
     quietMin: range("quietMin"),
     gapSec: range("gapSec"),
-    // Reminders are no longer sent; the setting is no longer on the Timing page.
-    reminderAfterHours: input.reminderAfterHours === undefined ? 24 : num("reminderAfterHours", LABELS.reminderAfterHours, TIMING_LIMITS.reminderAfterHours),
-    // No reminders are sent any more; the old value is only kept when a form or file still has it.
-    reminderCount: input.reminderCount === undefined ? 0 : num("reminderCount", LABELS.reminderCount, TIMING_LIMITS.reminderCount),
     replyDeadlineHours:
       input.replyDeadlineDays !== undefined
         ? num("replyDeadlineDays", "Close requests after (days)", DEADLINE_DAYS_LIMITS) * 24
@@ -262,24 +241,41 @@ export function validateTiming(input: Record<string, string | undefined>): Timin
     openersPerDay: newerNum("openersPerDay"),
     newNumberDays: newerNum("newNumberDays"),
   };
-  if (timing.reminderCount > 0 && timing.reminderAfterHours * timing.reminderCount >= timing.replyDeadlineHours) {
-    errors.push("The last reminder must come before requests close: send fewer reminders, send them sooner, or close requests later.");
-  }
   return errors.length ? { ok: false, errors } : { ok: true, timing };
+}
+
+/**
+ * Timing as saved (JSON, or an exported file) as the Timing form's fields, for
+ * validateTiming. Only what is there: a missing newer setting then means its default.
+ * Old settings that no longer exist (the intro delay, reminders) are left out.
+ */
+export function flattenTiming(v: Record<string, unknown>): Record<string, string> {
+  const flat: Record<string, string> = {};
+  const put = (key: string, value: unknown) => {
+    if (value !== undefined && value !== null) flat[key] = String(value);
+  };
+  for (const k of ["quietMin", "gapSec", ...NEWER_RANGES] as const) {
+    const r = v[k];
+    if (r && typeof r === "object") {
+      put(`${k}_min`, (r as { min?: unknown }).min);
+      put(`${k}_max`, (r as { max?: unknown }).max);
+    }
+  }
+  for (const k of [...NEWER_NUMBERS, "replyDeadlineHours", "maxPerDay"] as const) put(k, v[k]);
+  const q = v.quietHours;
+  if (q && typeof q === "object") {
+    put("quietStart", (q as { start?: unknown }).start);
+    put("quietEnd", (q as { end?: unknown }).end);
+  }
+  return flat;
 }
 
 /** Turn a stored JSON value back into Timing, falling back to the defaults for anything missing or broken. */
 export function parseStoredTiming(json: string | undefined, defaults: Timing): Timing {
   if (!json) return defaults;
   try {
-    const v = JSON.parse(json) as Partial<Timing>;
-    const flat: Record<string, string> = {};
-    const merged = { ...defaults, ...v };
-    for (const k of ["introDelaySec", "quietMin", "gapSec", ...NEWER_RANGES] as const) {
-      flat[`${k}_min`] = String(merged[k]?.min);
-      flat[`${k}_max`] = String(merged[k]?.max);
-    }
-    for (const k of NEWER_NUMBERS) flat[k] = String(merged[k]);
+    const v = JSON.parse(json) as Record<string, unknown>;
+    const flat = { ...flattenTiming(defaults as unknown as Record<string, unknown>), ...flattenTiming(v) };
     // Saved before cold messages had to be at least an hour apart: use at least an hour
     // (the saved value itself is left as it is).
     // Saved before a wait could not be zero (or below a newer minimum): raise it to the
@@ -295,9 +291,6 @@ export function parseStoredTiming(json: string | undefined, defaults: Timing): T
     const coldMax = Number(flat.coldGapMin_max);
     if (Number.isFinite(coldMin) && coldMin < TIMING_LIMITS.coldGapMin.min) flat.coldGapMin_min = String(TIMING_LIMITS.coldGapMin.min);
     if (Number.isFinite(coldMax) && coldMax < TIMING_LIMITS.coldGapMin.min) flat.coldGapMin_max = String(TIMING_LIMITS.coldGapMin.min);
-    flat.quietStart = String(merged.quietHours?.start);
-    flat.quietEnd = String(merged.quietHours?.end);
-    for (const k of ["reminderAfterHours", "reminderCount", "replyDeadlineHours", "maxPerDay"] as const) flat[k] = String(merged[k]);
     const r = validateTiming(flat);
     return r.ok ? r.timing : defaults;
   } catch {
@@ -314,10 +307,8 @@ export function deadlineDays(hours: number): number {
 export function advancedTimingChanged(t: Timing, defaults: Timing): boolean {
   const same = (a: Range, b: Range) => a.min === b.min && a.max === b.max;
   return (
-    !same(t.introDelaySec, defaults.introDelaySec) ||
     !same(t.quietMin, defaults.quietMin) ||
     !same(t.gapSec, defaults.gapSec) ||
-    t.reminderAfterHours !== defaults.reminderAfterHours ||
     t.quietHours.start !== defaults.quietHours.start ||
     t.quietHours.end !== defaults.quietHours.end ||
     !same(t.coldGapMin, defaults.coldGapMin) ||

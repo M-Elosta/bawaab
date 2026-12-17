@@ -76,14 +76,20 @@ describe("timing (pure)", () => {
     expect(pick(t.quietMin, () => 0.999)).toBe(4);
   });
 
-  it("lists every problem: min above max, limits, reminders after the deadline", () => {
+  it("lists every problem: min above max, limits; old reminder fields are ignored", () => {
     const r = validateTiming({ ...good, gapSec_min: "100", gapSec_max: "50", reminderCount: "4", maxPerDay: "abc", reminderAfterHours: "40" });
     expect(r.ok).toBe(false);
     const errors = (r as { errors: string[] }).errors.join(" | ");
     expect(errors).toContain("Gap between outgoing messages (seconds): \"from\" can't be more than \"to\".");
-    expect(errors).toContain("Reminders: must be between 0 and 3.");
+    expect(errors).not.toContain("Reminders");
     expect(errors).toContain("Messages a day: enter a whole number.");
-    expect(validateTiming({ ...good, reminderAfterHours: "36", reminderCount: "2" }).ok).toBe(false); // 72h of reminders = deadline
+    expect(validateTiming({ ...good, reminderAfterHours: "36", reminderCount: "2" }).ok).toBe(true); // no reminders any more
+  });
+
+  it("keeps saved timing that still has old reminder values (they used to throw it all away)", () => {
+    const d = (validateTiming(good) as { timing: Timing }).timing;
+    const stored = JSON.stringify({ ...d, maxPerDay: 33, reminderAfterHours: 30, reminderCount: 3, replyDeadlineHours: 72 });
+    expect(parseStoredTiming(stored, d).maxPerDay).toBe(33);
   });
 
   it("falls back to defaults for broken stored timing", () => {
@@ -109,7 +115,7 @@ describe("settings pages for timing and form fields", () => {
       reminderAfterHours: "20", reminderCount: "3", replyDeadlineHours: "96", maxPerDay: "40",
     });
     expect((await web.request("/settings/timing", { method: "POST", headers: FORM_POST, body: body.toString() })).status).toBe(303);
-    expect(t.settings.timing()).toMatchObject({ quietMin: { min: 1, max: 2 }, reminderCount: 3, maxPerDay: 40 });
+    expect(t.settings.timing()).toMatchObject({ quietMin: { min: 1, max: 2 }, maxPerDay: 40 });
   });
 
   it("the user changes the form fields and the intro uses them", async () => {
@@ -192,7 +198,8 @@ describe("retention and reminders", () => {
   it("sends no reminders, whatever the old reminder setting says", async () => {
     const t = setup();
     const d = t.settings.timing();
-    t.settings.setTiming({ ...d, reminderAfterHours: 20, reminderCount: 3, replyDeadlineHours: 100, quietHours: { start: "00:00", end: "00:00" } });
+    // An old saved timing that still has reminders turned on.
+    t.repo.setMeta("timing", JSON.stringify({ ...d, reminderAfterHours: 20, reminderCount: 3, replyDeadlineHours: 100, quietHours: { start: "00:00", end: "00:00" } }));
     t.wa.pending.push({ jid: LID });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await t.flush();

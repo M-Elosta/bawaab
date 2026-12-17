@@ -42,7 +42,6 @@ const schema = z
     LAT: z.coerce.number({ error: "must be a number" }).min(-90).max(90).default(25.2854),
     LNG: z.coerce.number({ error: "must be a number" }).min(-180).max(180).default(51.531),
     FAJR_OFFSET_MINUTES: int(-120, 120).default(0),
-    REMINDER_AFTER_HOURS: int(1, 24 * 30).default(24),
     REPLY_DEADLINE_HOURS: int(1, 24 * 30).default(72),
     RETENTION_DAYS: int(1, 3650).default(30),
     MAX_MESSAGES_PER_DAY: int(1, 1000).default(60),
@@ -56,10 +55,6 @@ const schema = z
   .refine((c) => c.SEND_DELAY_MIN_SEC <= c.SEND_DELAY_MAX_SEC, {
     path: ["SEND_DELAY_MIN_SEC"],
     error: "must not be larger than SEND_DELAY_MAX_SEC",
-  })
-  .refine((c) => c.REMINDER_AFTER_HOURS < c.REPLY_DEADLINE_HOURS, {
-    path: ["REMINDER_AFTER_HOURS"],
-    error: "must be smaller than REPLY_DEADLINE_HOURS",
   });
 
 export type Config = z.infer<typeof schema>;
@@ -103,7 +98,7 @@ export function formatConfigSummary(c: Config): string {
     `  dashboard:    ${c.DASHBOARD_URL} (served on ${c.HOST}:${c.PORT})`,
     `  directory:    ${c.DIRECTORY_LOOKUP_URL ?? "(not set)"}`,
     `  fajr:         lat ${c.LAT}, lng ${c.LNG}, offset ${c.FAJR_OFFSET_MINUTES} min, shown in ${c.TZ}`,
-    `  timing:       reminder after ${c.REMINDER_AFTER_HOURS}h, expire after ${c.REPLY_DEADLINE_HOURS}h, wipe after ${c.RETENTION_DAYS} days`,
+    `  timing:       expire after ${c.REPLY_DEADLINE_HOURS}h, wipe after ${c.RETENTION_DAYS} days`,
     `  sending:      max ${c.MAX_MESSAGES_PER_DAY}/day, ${c.SEND_DELAY_MIN_SEC}-${c.SEND_DELAY_MAX_SEC}s between messages`,
   ].join("\n");
 }
