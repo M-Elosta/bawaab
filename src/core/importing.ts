@@ -4,7 +4,7 @@ import { isBlacklistKind, normalizeBlacklistValue, type BlacklistKind } from "./
 import { parseCsv, unprotect } from "./csv.ts";
 import { upgradeLegacyForm, validateFormFields, type FormField } from "./form.ts";
 import { upgradeLegacyTexts, validateTexts, type GroupTexts } from "./texts.ts";
-import { validateTiming, type Timing } from "./timing.ts";
+import { flattenTiming, validateTiming, type Timing } from "./timing.ts";
 
 export const SETTINGS_FORMAT = "bawwab-settings";
 /** 2: forms have a Name field type. */
@@ -111,15 +111,8 @@ function parseSettings(v: Record<string, unknown>): ImportFile {
   });
   let timing: Timing | undefined;
   if (v.timing && typeof v.timing === "object") {
-    const tm = v.timing as Record<string, { min?: unknown; max?: unknown } | unknown>;
-    const flat: Record<string, string> = {};
-    for (const k of ["introDelaySec", "quietMin", "gapSec"]) {
-      const r = tm[k] as { min?: unknown; max?: unknown } | undefined;
-      flat[`${k}_min`] = String(r?.min ?? "");
-      flat[`${k}_max`] = String(r?.max ?? "");
-    }
-    for (const k of ["reminderAfterHours", "reminderCount", "replyDeadlineHours", "maxPerDay"]) flat[k] = String(tm[k] ?? "");
-    const r = validateTiming(flat);
+    // Every setting in the file, the newer ones too (quiet hours, waits, openers a day).
+    const r = validateTiming(flattenTiming(v.timing as Record<string, unknown>));
     if (r.ok) timing = r.timing;
     else skipped.push(`Timing: ${r.errors.join(" ")}`);
   }

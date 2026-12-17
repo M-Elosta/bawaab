@@ -231,7 +231,7 @@ describe("Settings: Timing tab", () => {
     expect(deadlineDays(72)).toBe(3);
     const d = (validateTiming({ ...base, replyDeadlineDays: "3" }) as { ok: true; timing: Parameters<typeof advancedTimingChanged>[0] }).timing;
     expect(advancedTimingChanged(d, d)).toBe(false);
-    expect(advancedTimingChanged({ ...d, maxPerDay: 10, reminderCount: 2 }, d)).toBe(false); // simple settings don't count
+    expect(advancedTimingChanged({ ...d, maxPerDay: 10 }, d)).toBe(false); // simple settings don't count
     expect(advancedTimingChanged({ ...d, gapSec: { min: 30, max: 90 } }, d)).toBe(true);
   });
 
@@ -256,7 +256,8 @@ describe("Settings: Timing tab", () => {
     const res = await post(t, "/settings/timing", form);
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("/settings/timing?done=timing");
-    expect(t.settings.timing()).toMatchObject({ replyDeadlineHours: 120, reminderCount: 2, maxPerDay: 40, gapSec: { min: 45, max: 90 } });
+    expect(t.settings.timing()).toMatchObject({ replyDeadlineHours: 120, maxPerDay: 40, gapSec: { min: 45, max: 90 } });
+    expect(t.settings.timing()).not.toHaveProperty("reminderCount");
     const body = await (await t.web().request("/settings/timing")).text();
     expect(body).toContain('<span class="tag">Changed from the defaults</span>');
     // Turning the warm-up off also counts as an advanced change.
