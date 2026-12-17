@@ -73,6 +73,14 @@ describe("after approving someone still waiting for a reply", () => {
     expect(t.repo.getApplication(id)?.state).toBe("APPROVED");
   });
 
+  it("the Waiting for reply tab says you approved them, not that time is up", async () => {
+    const { t, id } = await waiting();
+    await approve(t, id);
+    const page = await (await t.web("user").request("/?tab=waiting")).text();
+    expect(page).toContain("Approved by you, waiting its random time, about ");
+    expect(page).not.toContain("Time&#39;s up");
+  });
+
   it("someone who wrote just before the approval doesn't get \"received\"", async () => {
     const { t, id } = await waiting();
     await t.bot.handleText({ fromJid: LID, text: "hi" });

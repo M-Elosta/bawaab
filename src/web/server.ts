@@ -303,9 +303,14 @@ export function createApp(deps: WebDeps): Hono<Env> {
           tab === "waiting"
             ? new Map(
                 applications.map((a) => {
-                  // Already closed by the bot, waiting its random time before WhatsApp is told.
+                  // Already decided (by the bot at the deadline, or by you), waiting its random time before WhatsApp is told.
                   const op = repo.pendingGroupOpFor(a.id);
-                  if (op) return [a.id, `Time's up. ${op.action === "reject" ? "Rejection" : "Approval"} waiting its random time, about ${formatLocal(op.notBefore ?? op.createdAt, config.TZ)}`];
+                  if (op) {
+                    const about = `waiting its random time, about ${formatLocal(op.notBefore ?? op.createdAt, config.TZ)}`;
+                    if (op.eventAction === "expired") return [a.id, `Time's up. Rejection ${about}`];
+                    const who = op.actor === "agent" ? "the AI agent" : "you";
+                    return [a.id, `${op.action === "reject" ? "Rejected" : "Approved"} by ${who}, ${about}`];
+                  }
                   return [a.id, timeLeftText(a, now, timing.replyDeadlineHours, off, receivingOff)];
                 }),
               )
