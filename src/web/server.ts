@@ -346,6 +346,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
           directory: directoryLink(config.DIRECTORY_LOOKUP_URL, application.andrewId),
           warnings,
           canMessage: c.get("role") === "user",
+          ending: isOpen(application.state) ? undefined : howItEnded(application, repo.endingActions([id]).get(id) ?? [], settings.timing().replyDeadlineHours),
           ...extra,
         },
       ),
