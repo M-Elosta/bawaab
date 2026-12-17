@@ -68,7 +68,7 @@ export const STATE_LABELS: Readonly<Record<State, string>> = {
   NEEDS_HUMAN: "Needs a human",
   APPROVED: "Approved",
   REJECTED: "Rejected",
-  EXPIRED: "Expired",
+  EXPIRED: "Timed out",
   CANCELLED: "Cancelled",
 };
 

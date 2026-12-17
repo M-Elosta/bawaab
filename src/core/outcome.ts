@@ -4,6 +4,8 @@ import type { Application } from "../db/queries.ts";
 import { hoursUntilExpiry, type OffPeriod } from "./deadlines.ts";
 
 export interface Ending {
+  /** A short name for how it ended, used as the state on the applicant page: "Withdrawn", "Timed out". */
+  label: string;
   /** One plain sentence: who decided and why. */
   text: string;
   /** Decided by the bot on its own (blacklist or no reply), not by a person. */
@@ -28,22 +30,23 @@ export function deadlineWords(hours: number): string {
 export function howItEnded(app: Pick<Application, "state" | "decidedBy">, actions: readonly string[], deadlineHours: number): Ending {
   const has = (a: string) => actions.includes(a);
   const who = WHO[app.decidedBy ?? ""] ?? "someone";
+  const ending = (label: string, text: string, auto = false, blacklist = false): Ending => ({ label, text, auto, blacklist });
   switch (app.state) {
     case "APPROVED":
-      if (has("approved_in_whatsapp")) return { text: "Approved by an admin inside WhatsApp", auto: false, blacklist: false };
-      return { text: `Approved by ${who}`, auto: false, blacklist: false };
+      if (has("approved_in_whatsapp")) return ending("Approved", "Approved by an admin inside WhatsApp");
+      return ending("Approved", `Approved by ${who}`);
     case "REJECTED":
-      if (has("blacklisted")) return { text: "Auto-rejected: on the blacklist", auto: true, blacklist: true };
-      if (has("rejected_and_blacklisted")) return { text: `Rejected by ${who}, and added to the blacklist`, auto: false, blacklist: true };
-      return { text: `Rejected by ${who}`, auto: false, blacklist: false };
+      if (has("blacklisted")) return ending("Rejected: on the blacklist", "Auto-rejected: on the blacklist", true, true);
+      if (has("rejected_and_blacklisted")) return ending("Rejected and blacklisted", `Rejected by ${who}, and added to the blacklist`, false, true);
+      return ending("Rejected", `Rejected by ${who}`);
     case "EXPIRED":
-      return { text: `Auto-rejected: no reply within ${deadlineWords(deadlineHours)}`, auto: true, blacklist: false };
+      return ending("Timed out", `Timed out: no reply within ${deadlineWords(deadlineHours)}, so the bot rejected it`, true);
     case "CANCELLED":
-      if (has("withdrawn")) return { text: "Cancelled: they withdrew their request themselves", auto: false, blacklist: false };
-      if (has("request_gone")) return { text: "Cancelled: the request was already gone from WhatsApp when the bot tried", auto: false, blacklist: false };
-      return { text: "Cancelled: handled inside WhatsApp, not by the bot (an admin rejected it there, or it disappeared)", auto: false, blacklist: false };
+      if (has("withdrawn")) return ending("Withdrawn", "Withdrawn: they removed their join request themselves");
+      if (has("request_gone")) return ending("Request gone", "Cancelled: the request was already gone from WhatsApp when the bot tried");
+      return ending("Handled in WhatsApp", "Handled inside WhatsApp, not by the bot (an admin rejected it there, or it disappeared)");
     default:
-      return { text: "Still open", auto: false, blacklist: false };
+      return ending("Still open", "Still open");
   }
 }
 
@@ -51,8 +54,8 @@ export function howItEnded(app: Pick<Application, "state" | "decidedBy">, action
 export const DONE_FILTER_LABELS = {
   APPROVED: "Approved",
   REJECTED: "Rejected (by a person or the blacklist)",
-  EXPIRED: "Auto-rejected: no reply",
-  CANCELLED: "Cancelled: withdrawn or handled in WhatsApp",
+  EXPIRED: "Timed out: no reply",
+  CANCELLED: "Withdrawn, or handled in WhatsApp",
 } as const;
 
 /**

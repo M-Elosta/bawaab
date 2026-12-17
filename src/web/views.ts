@@ -326,7 +326,7 @@ ${
   </tr>`,
   )}</tbody>
 </table></div>
-${done ? html`<p><small><strong>Auto-rejected</strong>: the bot did it by itself (blacklist, or no reply in time). <strong>Cancelled</strong>: nobody in the dashboard decided it; they withdrew, or an admin handled it inside WhatsApp.</small></p>` : ""}
+${done ? html`<p><small><strong>Auto-rejected</strong>: the bot did it by itself (blacklist, or timed out with no reply). <strong>Withdrawn</strong>: they removed their own join request. <strong>Handled in WhatsApp</strong>: nobody in the dashboard decided it; an admin rejected it inside WhatsApp.</small></p>` : ""}
 ${waiting ? html`<p><small>When the time is up, the request is closed at the next morning check (after Fajr), and WhatsApp is told after the usual random wait, never right away. Time while replies are switched off doesn't count.</small></p>` : ""}
 ${bulk ? html`<p><button type="submit">Approve the selected applicants</button> <small>Opens a confirmation page.</small></p></form>` : ""}`
 }`,
@@ -362,6 +362,8 @@ export function applicationPage(
     directory: DirectoryLink;
     warnings: string[];
     canMessage: boolean;
+    /** How a closed application ended (who decided and why). Not set while it's open. */
+    ending?: Ending | undefined;
     notice?: string | undefined;
     error?: string | undefined;
   },
@@ -370,6 +372,7 @@ export function applicationPage(
   const t = (iso: string | null) => (iso ? formatLocal(iso, ctx.tz) : "not yet");
   const noteRequired = ctx.role === "agent";
   const open = isOpen(app.state);
+  const stateText = data.ending?.label ?? STATE_LABELS[app.state];
   const sourceText = (id: string) => {
     const source = app.answerSources[id];
     if (app.answers[id] === undefined) return "Source: not found in their messages";
@@ -378,13 +381,14 @@ export function applicationPage(
   return layout(
     applicantLabel(app),
     ctx,
-    html`<h1>${applicantLabel(app)}: ${STATE_LABELS[app.state]}</h1>
+    html`<h1>${applicantLabel(app)}: ${stateText}</h1>
 ${message(data.notice, data.error)}
 
 <section aria-labelledby="facts">
 <h2 id="facts">Facts from WhatsApp and the bot</h2>
 <dl class="fields">
-  <dt>State</dt><dd>${STATE_LABELS[app.state]}</dd>
+  <dt>State</dt><dd>${stateText}</dd>
+  ${data.ending ? html`<dt>How it ended</dt><dd>${data.ending.text}</dd>` : ""}
   ${app.humanReason ? html`<dt>Why it needs a human</dt><dd dir="auto">${app.humanReason}</dd>` : ""}
   <dt>Group</dt><dd dir="auto">${data.groupName}</dd>
 </dl>
