@@ -19,6 +19,7 @@ import type { Protection } from "../protection.ts";
 import { isBlacklistKind, normalizeBlacklistValue } from "../core/blacklist.ts";
 import {
   availableActions,
+  mayActOn,
   DASHBOARD_ACTIONS,
   isDashboardAction,
   isOpen,
@@ -417,7 +418,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   /** Why this role can't do this action now, or undefined if it can. The server always checks. */
   const checkAction = (role: Role, state: State, action: DashboardAction, note: string): { text: string; status: 400 | 403 | 409 } | undefined => {
-    if (!roleMay(role, action, perms())) return { text: "Your login is not allowed to do this.", status: 403 };
+    if (!mayActOn(role, state, action, perms())) return { text: "Your login is not allowed to do this.", status: 403 };
     if (!(DASHBOARD_ACTIONS[action].from as readonly State[]).includes(state)) {
       return { text: `This application is ${state}; that action is not available.`, status: 409 };
     }

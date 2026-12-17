@@ -150,6 +150,8 @@ export function describeEvent(e: HistoryEvent): HistoryLine | undefined {
       return line("WhatsApp error", detail);
     case "opener_cancelled":
       return line("Opener cancelled: they wrote first");
+    case "asks_cancelled":
+      return line("Waiting messages asking for the form cancelled: already decided");
     case "waits_with_sibling":
       return line("No message: the same person's other application covers it", detail);
     case "message_cancelled":

@@ -51,6 +51,8 @@ export const NUDGE_TEXT = "Thanks for your message. Please send your join reques
 
 /** A join request from someone who wrote to the bot this recently counts as warm. */
 const WARM_CONTACT_MS = 7 * 24 * 60 * 60_000;
+/** Messages that ask an applicant for the form: cancelled once someone decides. */
+const ASKS = ["opener", "form", "intro", "reminder", "reask"] as const;
 
 /** A reject while WhatsApp isn't connected is tried again after this long (and every 15 s after). */
 const RETRY_OFFLINE_MS = 60_000;
@@ -750,6 +752,8 @@ export class Bot {
       message: opts.message ?? null,
       notBefore: null,
     };
+    // Decided: stop asking them for the form (opener, form, reminders still waiting).
+    if (app.state === "WAITING_REPLY" && repo.cancelUnsentFor(app.id, ASKS) > 0) repo.addEvent(app.id, "bot", "asks_cancelled", null);
     // Nothing reaches WhatsApp now, so it doesn't matter whether it's connected:
     // processGroupOps waits for the connection when the time comes.
     return this.groupOp(op);

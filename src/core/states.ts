@@ -96,7 +96,8 @@ export const ACTOR_LABELS: Readonly<Record<Actor, string>> = {
 // Buttons on the dashboard. Each one is a state change that must be in TRANSITIONS,
 // and lists who may use it. The server enforces this, not just the page.
 export const DASHBOARD_ACTIONS = {
-  approve: { from: ["NEEDS_REVIEW", "NEEDS_HUMAN"], to: "APPROVED", roles: ["user", "agent"] },
+  // From "Waiting for reply" too (user only): someone you know, whose messages the bot missed.
+  approve: { from: ["WAITING_REPLY", "NEEDS_REVIEW", "NEEDS_HUMAN"], to: "APPROVED", roles: ["user", "agent"] },
   // Reject's confirm page can also blacklist and send the group's rejection message (user only).
   reject: { from: ["WAITING_REPLY", "NEEDS_REVIEW", "NEEDS_HUMAN"], to: "REJECTED", roles: ["user"] },
   needs_human: { from: ["NEEDS_REVIEW"], to: "NEEDS_HUMAN", roles: ["agent", "user"] },
@@ -118,9 +119,21 @@ export function roleMay(role: Role, action: DashboardAction, perms: Permissions)
   return (DASHBOARD_ACTIONS[action].roles as readonly Role[]).includes(role);
 }
 
+/**
+ * Actions only the user may take from these states, whatever the role list says:
+ * approving someone who hasn't answered the form is the user's call, not the agent's.
+ */
+const USER_ONLY_FROM: Partial<Record<DashboardAction, readonly State[]>> = { approve: ["WAITING_REPLY"] };
+
+/** May this role take this action on an application in this state? */
+export function mayActOn(role: Role, state: State, action: DashboardAction, perms: Permissions): boolean {
+  if (role !== "user" && USER_ONLY_FROM[action]?.includes(state)) return false;
+  return roleMay(role, action, perms);
+}
+
 /** Actions available for this state (and, if given, this role). */
 export function availableActions(state: State, role?: Role, perms: Permissions = { agentMayReject: false }): DashboardAction[] {
   return (Object.keys(DASHBOARD_ACTIONS) as DashboardAction[]).filter(
-    (a) => (DASHBOARD_ACTIONS[a].from as readonly State[]).includes(state) && (!role || roleMay(role, a, perms)),
+    (a) => (DASHBOARD_ACTIONS[a].from as readonly State[]).includes(state) && (!role || mayActOn(role, state, a, perms)),
   );
 }
