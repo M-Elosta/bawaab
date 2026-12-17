@@ -922,7 +922,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
       intro2: t("intro2"),
       intro3: t("intro3"),
       openers: typeof b.openers === "string" ? parseOpeners(str(b.openers, 4000)) : undefined,
-      reminder: t("reminder"),
+      // No longer on the page (reminders aren't sent): keep what's saved.
+      reminder: b.reminder === undefined ? found.conf.texts.reminder : t("reminder"),
       received: t("received"),
       alsoReceived: t("alsoReceived"),
       approved: { on: b.approved_on === "1", text: t("approved") },

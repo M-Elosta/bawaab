@@ -202,10 +202,11 @@ describe("the group's messages page", () => {
     expect(at('id="intro"')).toBeLessThan(at('id="received"'));
     expect(at('id="received"')).toBeLessThan(at("<h2>Form fields</h2>"));
     expect(at("<h2>Form fields</h2>")).toBeLessThan(at("<summary>More messages"));
-    for (const id of ["reminder", "alsoReceived", "approved", "rejected", "expired"]) {
+    for (const id of ["alsoReceived", "approved", "rejected", "expired"]) {
       expect(at(`id="${id}"`), id).toBeGreaterThan(at("<summary>More messages"));
       expect(body).toContain(`id="${id}" name="${id}"`);
     }
+    expect(body).not.toContain('id="reminder"'); // reminders aren't sent
     expect(body).toContain('form="texts-form"');
     expect(body).toContain('{DEADLINE} is how long they have to reply (now "3 days"');
   });

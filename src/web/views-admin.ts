@@ -698,11 +698,10 @@ ${
 }
 ${formSection(conf.form, `/settings/groups/${jid}/form`)}
 <details>
-  <summary>More messages: intro versions, reminder, also received, approved, rejected, expired</summary>
+  <summary>More messages: intro versions, also received, approved, rejected, expired</summary>
   <p><small>Up to two more versions of the intro, worded differently. Each applicant gets one of the versions in use, picked at random, so not everyone receives the exact same text. Leave a version empty to not use it. Each version must contain {FORM}.</small></p>
   ${area("intro2", 8, true)}
   ${area("intro3", 8, true)}
-  ${area("reminder", 6, true)}
   ${area("alsoReceived", 2, true)}
   ${optional("approved")}
   ${optional("rejected")}
