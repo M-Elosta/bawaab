@@ -700,27 +700,26 @@ export class Bot {
   groupOpWaitUntil(): Date | undefined {
     const { repo } = this.deps;
     const now = repo.now().getTime();
-    let times: number[] = [];
-    try {
-      times = JSON.parse(repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as number[];
-    } catch {
-      times = [];
-    }
     const next = repo.getMeta(NEXT_GROUP_OP_KEY);
-    const until = groupOpWaitUntil(now, times, next ? new Date(next).getTime() : undefined);
+    const until = groupOpWaitUntil(now, this.groupOpTimes(), next ? new Date(next).getTime() : undefined);
     return until === undefined ? undefined : new Date(until);
+  }
+
+  /** When the last group operations reached WhatsApp (ms), as stored. */
+  private groupOpTimes(): number[] {
+    try {
+      const times = JSON.parse(this.deps.repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as unknown;
+      return Array.isArray(times) ? times.filter((t): t is number => typeof t === "number") : [];
+    } catch {
+      return [];
+    }
   }
 
   /** Remember that an operation reached WhatsApp: it counts in the 10-minute window, and the next one waits 30 to 120 s. */
   private noteGroupOpRan(): void {
     const { repo } = this.deps;
     const now = repo.now().getTime();
-    let times: number[] = [];
-    try {
-      times = JSON.parse(repo.getMeta(GROUP_OP_TIMES_KEY) ?? "[]") as number[];
-    } catch {
-      times = [];
-    }
+    let times = this.groupOpTimes();
     times = [...times.filter((t) => now - t < GROUP_OP_LIMIT.windowMs), now];
     repo.setMeta(GROUP_OP_TIMES_KEY, JSON.stringify(times));
     const gap = this.deps.settings.timing().groupOpGapSec;
@@ -740,7 +739,7 @@ export class Bot {
     target: State,
     opts: { actor: Actor; action: string; detail?: string | null; note?: string | null; message?: string | null },
   ): Promise<DecisionResult> {
-    const { repo, wa } = this.deps;
+    const { repo } = this.deps;
     const app = repo.getApplication(applicationId);
     if (!app) return { ok: false, cancelled: false, error: "This application does not exist." };
     if (!TRANSITIONS[app.state].includes(target)) {

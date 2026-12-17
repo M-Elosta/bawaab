@@ -387,7 +387,8 @@ export class OutboxWorker {
   }
 }
 
-function latest(times: (Date | undefined)[]): Date | undefined {
+/** The latest of these times (ignoring missing and invalid ones), or undefined. */
+export function latest(times: (Date | undefined)[]): Date | undefined {
   const valid = times.filter((d): d is Date => !!d && !Number.isNaN(d.getTime()));
   return valid.length ? valid.reduce((a, b) => (b > a ? b : a)) : undefined;
 }

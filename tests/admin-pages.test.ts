@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { nextDailyRun } from "../src/scheduler/fajr.ts";
-import { createApp } from "../src/web/server.ts";
 import { GROUP, setup } from "./helpers.ts";
 
 const NEW_GROUP = "120363999999999999@g.us";

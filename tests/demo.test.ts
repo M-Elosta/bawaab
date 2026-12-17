@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { demoApplicants, seedDemo } from "../scripts/demo-seed.ts";
-import { createApp } from "../src/web/server.ts";
 import { setup } from "./helpers.ts";
 
 const REAL = { name: "Test Student", andrewId: "tstudent1", year: 2027 };

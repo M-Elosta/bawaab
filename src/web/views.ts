@@ -6,12 +6,12 @@
 import { html, raw } from "hono/html";
 import type { LinkState } from "../bot/whatsapp.ts";
 import type { BlacklistEntry } from "../core/blacklist.ts";
-import { ACTOR_LABELS, isOpen, STATE_LABELS, STATES, type DashboardAction, type Role, type State } from "../core/states.ts";
+import { ACTOR_LABELS, isOpen, STATE_LABELS, type DashboardAction, type Role, type State } from "../core/states.ts";
 import type { HistoryLine } from "../core/history.ts";
 import { formatLocal } from "../core/time.ts";
 import { DONE_FILTER_LABELS, type Ending } from "../core/outcome.ts";
 import type { FormField } from "../core/form.ts";
-import { WIPED, type AppEvent, type Application, type FieldEdit, type StoredMessage } from "../db/queries.ts";
+import { WIPED, type Application, type FieldEdit, type StoredMessage } from "../db/queries.ts";
 
 type Html = ReturnType<typeof html>;
 

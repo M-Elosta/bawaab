@@ -18,8 +18,6 @@ export interface NewContactLimits {
   newNumberDays: number;
 }
 
-export const NEW_CONTACT_DEFAULTS: NewContactLimits = { openersPerDayNew: 3, openersPerDay: 5, newNumberDays: 14 };
-
 /** Need at least this share of replies to keep sending openers. */
 export const MIN_REPLY_RATE = 0.3;
 /** Look at this many of the latest openers. */

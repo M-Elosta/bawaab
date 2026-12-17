@@ -84,7 +84,7 @@ export function parseReply(text: string, currentYear: number): ParsedReply {
   const result: ParsedReply = {
     problems: [],
     labeled: reading.labeled.map((id) => ID_TO_FIELD[id]).filter((f): f is Field => !!f),
-    redacted: redactNumbers(cleanText(text.slice(0, 5000))),
+    redacted: redactNumbers(cleanText(text.slice(0, MAX_PARSE_INPUT))),
   };
   const name = reading.answers.name;
   const andrewId = reading.answers.andrew_id;
