@@ -2,6 +2,7 @@
 // offline, so the bot never saw them), and picking up messages sent while offline.
 import { describe, expect, it } from "vitest";
 import { isRecentIncoming, OFFLINE_MESSAGE_MAX_AGE_MS } from "../src/bot/whatsapp.ts";
+import { runDailyJob } from "../src/scheduler/daily.ts";
 import { GROUP, setup } from "./helpers.ts";
 
 const SAME = { "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" };
@@ -51,6 +52,51 @@ describe("approving someone still waiting for a reply", () => {
     expect(t.wa.updates).toEqual([{ groupJid: GROUP, requesterJid: LID, action: "approve" }]);
     await t.flush();
     expect(t.wa.sent.map((m) => m.text).join("\n")).not.toMatch(/Andrew ID/i); // no form went out
+  });
+});
+
+describe("after approving someone still waiting for a reply", () => {
+  const approve = async (t: Awaited<ReturnType<typeof waiting>>["t"], id: number) => {
+    const res = await t.web("user").request(`/applications/${id}/action`, { method: "POST", headers: SAME, body: "action=approve" });
+    expect(res.status).toBe(303);
+    expect(t.repo.pendingGroupOpFor(id)).toBeDefined();
+  };
+
+  it("a message from them doesn't ask for the form again or move them to review", async () => {
+    const { t, id } = await waiting();
+    await approve(t, id);
+    await t.reply("salam, did you get my message?", LID);
+    expect(t.queued().filter((m) => ["form", "intro", "received"].includes(m.kind))).toEqual([]);
+    expect(t.repo.getApplication(id)?.state).toBe("WAITING_REPLY");
+    expect(t.repo.listMessages(id).map((m) => m.text)).toContain("salam, did you get my message?");
+    await t.runDecisions();
+    expect(t.repo.getApplication(id)?.state).toBe("APPROVED");
+  });
+
+  it("someone who wrote just before the approval doesn't get \"received\"", async () => {
+    const { t, id } = await waiting();
+    await t.bot.handleText({ fromJid: LID, text: "hi" });
+    await t.flush(); // the form goes out
+    expect(t.repo.getApplication(id)?.introSentAt).toBeTruthy();
+    await t.bot.handleText({ fromJid: LID, text: "Name: Sample Person" });
+    expect(t.repo.getApplication(id)?.quietUntil).toBeTruthy();
+    await approve(t, id);
+    t.advance(60 * 60_000);
+    await t.bot.processQuiet();
+    expect(t.queued().filter((m) => m.kind === "received")).toEqual([]);
+    expect(t.repo.getApplication(id)?.state).toBe("WAITING_REPLY");
+    expect(t.repo.getApplication(id)?.quietUntil).toBeNull();
+  });
+
+  it("the daily job leaves them alone at the deadline", async () => {
+    const { t, id } = await waiting();
+    await approve(t, id);
+    t.advance(5 * 24 * 60 * 60_000);
+    await runDailyJob({ repo: t.repo, bot: t.bot, wa: t.wa, config: t.config, settings: t.settings, logger: t.logger });
+    expect(t.repo.getApplication(id)?.state).toBe("WAITING_REPLY");
+    expect(t.repo.pendingGroupOps().map((o) => o.action)).toEqual(["approve"]);
+    await t.runDecisions();
+    expect(t.repo.getApplication(id)?.state).toBe("APPROVED");
   });
 });
 

@@ -417,6 +417,12 @@ export class Bot {
 
       if (app.state === "WAITING_REPLY") {
         const replied = app.repliedAt ? {} : { repliedAt: repo.now().toISOString() };
+        // Already decided (approve or reject waiting its random time): keep the message,
+        // but don't ask for the form again or move them to review.
+        if (repo.pendingGroupOpFor(app.id)) {
+          repo.updateApplication(app.id, replied);
+          continue;
+        }
         const formStarted = !!app.introSentAt || repo.hasUnsent(app.id, "form") || repo.hasUnsent(app.id, "intro");
         // They wrote first (or answered the opener): the opener is no longer needed.
         if (!formStarted && repo.cancelUnsentFor(app.id, ["opener"]) > 0) repo.addEvent(app.id, "bot", "opener_cancelled", null);
@@ -458,6 +464,11 @@ export class Bot {
     const receivedSent = new Map<string, number>(); // requester -> application that got "received"
     for (const app of repo.listQuietDone()) {
       if (this.inFlight.has(app.id)) continue;
+      // Decided while they were quiet: the decision stands, no "received".
+      if (repo.pendingGroupOpFor(app.id)) {
+        repo.updateApplication(app.id, { quietUntil: null });
+        continue;
+      }
       // Not yet: they haven't answered the form (it may not even be sent yet). Their next message restarts the wait.
       if (!this.readyForReview(app)) {
         repo.updateApplication(app.id, { quietUntil: null });
