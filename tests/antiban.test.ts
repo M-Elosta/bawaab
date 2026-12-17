@@ -106,10 +106,13 @@ describe("protection: levels and their actions", () => {
     expect(await t.outbox.step()).toBe("paused");
     expect(t.protection.resume()).toEqual({ ok: true });
     expect(t.alerts.at(-1)).toContain("sending resumed");
-    // After a pause, what waited goes out slowly: the first reply 3 to 20 minutes later.
-    expect(await t.outbox.step()).toBe("waiting");
-    t.advance(12 * MIN);
-    expect(await t.outbox.step()).toBe("sent");
+    expect(t.alerts.at(-1)).toContain("Nothing goes out for");
+    // After a pause, nothing goes out right away: first the wait after a connect (20 to 60 minutes).
+    const resumedAt = t.clock.now.getTime();
+    expect(await t.outbox.step()).toBe("held");
+    await t.flush();
+    expect(t.wa.sent.length).toBe(1);
+    expect(t.clock.now.getTime()).toBeGreaterThanOrEqual(resumedAt + 20 * MIN);
   });
 
   it("critical pauses with the 24 to 48 hours advice", () => {
@@ -343,11 +346,12 @@ describe("group operations: 3 per 10 minutes, 30 to 120 seconds apart", () => {
     t.advance(10 * MIN);
     expect(await t.bot.processGroupOps()).toBe("paused");
     expect(t.protection.resume()).toEqual({ ok: true }); // the score decayed below 40
-    // Not right away after the pause: a fresh random wait (95 minutes at random 0.5).
+    // Not right away after the pause: the wait after a connect, then a fresh random wait.
+    const resumedAt = t.clock.now.getTime();
     expect(await t.bot.processGroupOps()).toBe("waiting");
-    t.advance(95 * MIN);
-    expect(await t.bot.processGroupOps()).toBe("ran");
+    await t.runDecisions();
     expect(t.repo.getApplication(1)!.state).toBe("APPROVED");
+    expect(t.clock.now.getTime()).toBeGreaterThanOrEqual(resumedAt + 20 * MIN);
   });
 
   it("blacklist auto-rejects follow the same limit", async () => {

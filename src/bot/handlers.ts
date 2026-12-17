@@ -64,7 +64,7 @@ export const NEXT_GROUP_OP_KEY = "next_group_op_at";
 /** What the bot asks the anti-ban protections (src/protection.ts). */
 export interface BotProtection {
   pausedReason(): string | undefined;
-  /** Nothing goes out until then (15 minutes after a connect, restart or "Start sending"). */
+  /** Nothing goes out until then (the random wait after a connect, restart or "Start sending"). */
   allBlockedUntil?(): Date | undefined;
   onGroupOpError(code: GroupOpErrorCode): void;
 }
