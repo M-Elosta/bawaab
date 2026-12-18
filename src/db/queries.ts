@@ -1033,9 +1033,12 @@ export class Repo {
   // ── WhatsApp chat labels ─────────────────────────────────────────────────
 
   /**
-   * The next application whose chat label is behind its state: the oldest change
-   * first. One still waiting for its approval or rejection in WhatsApp is left until
-   * WhatsApp has been told, so the label never runs ahead of the random wait.
+   * The next application whose chat label is behind its state. A chat carries one
+   * label, so only each chat's newest application counts (an older one for the same
+   * chat is never labeled). Open applications come first, then the most recent
+   * changes, so a backlog of past applicants never holds up a new one. One still
+   * waiting for its approval or rejection in WhatsApp is left until WhatsApp has been
+   * told, so the label never runs ahead of the random wait.
    */
   nextChatLabelJob(): ChatLabelJob | undefined {
     const row = this.db
@@ -1043,11 +1046,26 @@ export class Repo {
         `SELECT id, state, requester_jid, chat_label, chat_label_failures FROM applications
          WHERE (chat_label_state IS NULL OR chat_label_state != state)
            AND NOT EXISTS (SELECT 1 FROM group_ops o WHERE o.application_id = applications.id AND o.done_at IS NULL)
-         ORDER BY state_since, id LIMIT 1`,
+           AND id = (SELECT MAX(a2.id) FROM applications a2 WHERE a2.requester_jid = applications.requester_jid)
+         ORDER BY CASE WHEN state IN ('WAITING_REPLY', 'NEEDS_REVIEW', 'NEEDS_HUMAN') THEN 0 ELSE 1 END, state_since DESC, id DESC
+         LIMIT 1`,
       )
       .get() as { id: number; state: State; requester_jid: string; chat_label: string | null; chat_label_failures: number } | undefined;
     if (!row) return undefined;
     return { id: row.id, state: row.state, requesterJid: row.requester_jid, label: row.chat_label, failures: row.chat_label_failures };
+  }
+
+  /** Labels the bot put on this chat for its other (older) applications. */
+  otherChatLabels(requesterJid: string, exceptId: number): string[] {
+    const rows = this.db
+      .prepare("SELECT DISTINCT chat_label FROM applications WHERE requester_jid = ? AND id != ? AND chat_label IS NOT NULL")
+      .all(requesterJid, exceptId) as { chat_label: string }[];
+    return rows.map((r) => r.chat_label);
+  }
+
+  /** Those labels are off the chat now: forget them. */
+  clearOtherChatLabels(requesterJid: string, exceptId: number): void {
+    this.db.prepare("UPDATE applications SET chat_label = NULL WHERE requester_jid = ? AND id != ? AND chat_label IS NOT NULL").run(requesterJid, exceptId);
   }
 
   /** The chat now carries `label` (NULL: none). `forState`: the label is up to date for this state. */
