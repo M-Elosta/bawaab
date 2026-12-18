@@ -11,7 +11,7 @@ const PN = "97411111111@s.whatsapp.net";
 
 function withLabeler(opts: Parameters<typeof setup>[0] = {}) {
   const t = setup(opts);
-  const labeler = new ChatLabeler({ repo: t.repo, wa: t.wa, logger: t.logger, protection: t.protection });
+  const labeler = new ChatLabeler({ repo: t.repo, wa: t.wa, logger: t.logger, protection: t.protection, gapMs: () => 0 });
   /** Run the labeler until it has nothing left to do (as its 15-second timer would). */
   const label = async () => {
     for (let i = 0; i < 50; i++) {
@@ -188,19 +188,69 @@ describe("labels on applicants' chats", () => {
   });
 });
 
-describe("migration", () => {
-  it("leaves chats of applications closed before labels existed alone", async () => {
+describe("past applicants", () => {
+  it("labels chats of applications that closed before labels existed, open ones first", async () => {
     const t = withLabeler();
+    const accepted = await t.request("333333333333333@lid", "97433333333@s.whatsapp.net");
+    t.repo.transition(accepted.id, "APPROVED", { actor: "bot", action: "approved_in_whatsapp" });
+    const expired = await t.request("222222222222222@lid", "97422222222@s.whatsapp.net");
+    t.repo.transition(expired.id, "EXPIRED", { actor: "bot", action: "expired" });
+    const withdrew = await t.request("444444444444444@lid", "97444444444@s.whatsapp.net");
+    t.repo.transition(withdrew.id, "CANCELLED", { actor: "bot", action: "withdrawn" });
     const open = await t.request();
-    const closed = await t.request("222222222222222@lid", "97422222222@s.whatsapp.net");
-    t.repo.transition(closed.id, "EXPIRED", { actor: "bot", action: "expired" });
-    // Pretend both existed before migration 15, then run it again.
-    t.repo.db.exec("UPDATE applications SET chat_label = NULL, chat_label_state = NULL; UPDATE meta SET value = '14' WHERE key = 'schema_version'");
+    // Pretend all four existed before migration 15, then run 15 and 16 again.
+    t.repo.db.exec("UPDATE meta SET value = '14' WHERE key = 'schema_version'");
     t.repo.db.exec("ALTER TABLE applications DROP COLUMN chat_label; ALTER TABLE applications DROP COLUMN chat_label_state; ALTER TABLE applications DROP COLUMN chat_label_failures");
     migrate(t.repo.db);
     await t.label();
     expect(t.wa.labelsOn(LID)).toEqual(["Waiting"]);
-    expect(t.wa.labelsOn("222222222222222@lid")).toEqual([]);
+    expect(t.wa.labelsOn("333333333333333@lid")).toEqual(["Accepted"]);
+    expect(t.wa.labelsOn("222222222222222@lid")).toEqual(["Rejected"]);
+    expect(t.wa.labelsOn("444444444444444@lid")).toEqual([]); // withdrawn: no label
+    // The open applicant was labeled first.
+    expect(t.wa.labelCalls.find((c) => c.startsWith("add"))).toBe(`add ${FIRST_BOT_LABEL_ID} ${LID}`);
     expect(t.repo.chatLabelOf(open.id)).toBe("waiting");
+  });
+
+  it("also labels them when the first labels version already ran", async () => {
+    const t = withLabeler();
+    const expired = await t.request("222222222222222@lid", "97422222222@s.whatsapp.net");
+    t.repo.transition(expired.id, "EXPIRED", { actor: "bot", action: "expired" });
+    // State after migration 15 only: the closed application was marked as done.
+    t.repo.db.exec("UPDATE applications SET chat_label = NULL, chat_label_state = state; UPDATE meta SET value = '15' WHERE key = 'schema_version'");
+    expect(await t.label()).toBe("idle");
+    expect(t.wa.labelsOn("222222222222222@lid")).toEqual([]);
+    migrate(t.repo.db);
+    await t.label();
+    expect(t.wa.labelsOn("222222222222222@lid")).toEqual(["Rejected"]);
+  });
+
+  it("goes slowly: a random wait after each chat", async () => {
+    const t = setup();
+    const labeler = new ChatLabeler({ repo: t.repo, wa: t.wa, logger: t.logger, protection: t.protection, gapMs: () => 30_000 });
+    for (const n of ["5", "6"]) {
+      const jid = `${n.repeat(15)}@lid`;
+      t.wa.pending.push({ jid, altJid: `974${n.repeat(8)}@s.whatsapp.net` });
+      await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: jid, phoneJid: `974${n.repeat(8)}@s.whatsapp.net`, action: "created" });
+    }
+    expect(await labeler.process()).toBe("labeled");
+    expect(await labeler.process()).toBe("waiting");
+    t.advance(30_000);
+    expect(await labeler.process()).toBe("labeled");
+  });
+
+  it("a person who applies again keeps one label: the old one comes off", async () => {
+    const t = withLabeler();
+    const first = await t.request();
+    await t.label();
+    t.repo.transition(first.id, "EXPIRED", { actor: "bot", action: "expired" });
+    await t.label();
+    expect(t.wa.labelsOn(LID)).toEqual(["Rejected"]);
+    const again = await t.request();
+    expect(again.id).not.toBe(first.id);
+    await t.label();
+    expect(t.wa.labelsOn(LID)).toEqual(["Waiting"]);
+    expect(t.repo.chatLabelOf(first.id)).toBeNull();
+    expect(t.repo.chatLabelOf(again.id)).toBe("waiting");
   });
 });

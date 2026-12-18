@@ -23,6 +23,13 @@ export interface ChatLabelerDeps {
   wa: WhatsApp;
   logger: Logger;
   protection?: Pick<BotProtection, "pausedReason" | "allBlockedUntil"> | undefined;
+  /** The wait after each chat labeled (default: a random 15 to 45 seconds). */
+  gapMs?: (() => number) | undefined;
+}
+
+/** After labeling a chat, a random wait before the next one, so a big batch (like past applicants) goes slowly. */
+export function randomLabelGapMs(): number {
+  return 15_000 + Math.floor(Math.random() * 30_000);
 }
 
 export type LabelRunResult = "idle" | "offline" | "paused" | "waiting" | "skipped" | "labeled" | "failed";
@@ -30,6 +37,8 @@ export type LabelRunResult = "idle" | "offline" | "paused" | "waiting" | "skippe
 export class ChatLabeler {
   private readonly deps: ChatLabelerDeps;
   private running = false;
+  /** No label calls before this time (ms): the random gap after the last chat labeled. */
+  private nextAt = 0;
 
   constructor(deps: ChatLabelerDeps) {
     this.deps = deps;
@@ -57,6 +66,7 @@ export class ChatLabeler {
     if (hold && hold.getTime() > now) return "paused";
     const retryAt = repo.getMeta(LABEL_RETRY_KEY);
     if (retryAt && new Date(retryAt).getTime() > now) return "waiting";
+    if (this.nextAt > now) return "waiting";
 
     // A wiped application has no chat to label any more.
     if (job.requesterJid === WIPED) {
@@ -65,15 +75,18 @@ export class ChatLabeler {
     }
     const current = isChatLabel(job.label) ? job.label : null;
     const wanted = chatLabelFor(job.state, repo.endingActions([job.id]).get(job.id) ?? []);
-    if (current === wanted) {
+    // Labels left on the chat from this person's older applications.
+    const leftover = repo.otherChatLabels(job.requesterJid, job.id).filter(isChatLabel).filter((l) => l !== current);
+    if (current === wanted && leftover.length === 0) {
       repo.setChatLabel(job.id, current, job.state);
       return "skipped";
     }
 
     this.running = true;
     try {
-      await this.relabel(job, current, wanted);
+      await this.relabel(job, current, wanted, leftover);
       repo.deleteMeta(LABEL_RETRY_KEY);
+      this.nextAt = repo.now().getTime() + (this.deps.gapMs ?? randomLabelGapMs)();
       return "labeled";
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
@@ -89,22 +102,31 @@ export class ChatLabeler {
     }
   }
 
-  /** Take the old label off (so the chat only ever has one), then put the new one on. */
-  private async relabel(job: ChatLabelJob, current: ChatLabel | null, wanted: ChatLabel | null): Promise<void> {
+  /**
+   * Take every other label of ours off (so the chat only ever has one), then put the
+   * wanted one on, unless the chat already has it. `leftover`: labels still on the
+   * chat from this person's older applications.
+   */
+  private async relabel(job: ChatLabelJob, current: ChatLabel | null, wanted: ChatLabel | null, leftover: ChatLabel[]): Promise<void> {
     const { repo, wa, logger } = this.deps;
-    if (current) {
+    if (current && current !== wanted) {
       const oldId = this.book().ids[current];
       // No ID: that label was deleted on the phone, so it's already gone from the chat.
       if (oldId) await wa.setChatLabel(job.requesterJid, oldId, false);
-      repo.setChatLabel(job.id, null, wanted === null ? job.state : null);
+      repo.setChatLabel(job.id, null, null);
     }
-    if (wanted) {
+    for (const label of leftover) {
+      if (label === wanted) continue;
+      const id = this.book().ids[label];
+      if (id) await wa.setChatLabel(job.requesterJid, id, false);
+    }
+    const alreadyOn = wanted !== null && (current === wanted || leftover.includes(wanted));
+    if (wanted && !alreadyOn) {
       const id = await this.ensureLabel(wanted);
       await wa.setChatLabel(job.requesterJid, id, true);
-      repo.setChatLabel(job.id, wanted, job.state);
-    } else if (!current) {
-      repo.setChatLabel(job.id, null, job.state);
     }
+    repo.clearOtherChatLabels(job.requesterJid, job.id);
+    repo.setChatLabel(job.id, wanted, job.state);
     logger.info({ applicationId: job.id, from: current, to: wanted }, "WhatsApp chat label updated");
   }
 
