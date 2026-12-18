@@ -1,6 +1,7 @@
 // Boot: config, data folder, database, bot, outbox worker, dashboard, daily job.
 import { CatchUp } from "./bot/catch-up.ts";
 import { Bot } from "./bot/handlers.ts";
+import { ChatLabeler } from "./bot/labels.ts";
 import { OutboxWorker } from "./bot/outbox.ts";
 import { BaileysWhatsApp } from "./bot/whatsapp-baileys.ts";
 import { ConfigError, formatConfigSummary, parseConfig, type Config } from "./config.ts";
@@ -35,6 +36,7 @@ logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "dat
 let bot: Bot | undefined;
 let settings: Settings | undefined;
 let protection: Protection | undefined;
+let labeler: ChatLabeler | undefined;
 // After every connect (not only the first): pick up join requests missed while disconnected.
 const catchUp = new CatchUp(
   async () => bot?.reconcile(),
@@ -58,6 +60,8 @@ const wa = new BaileysWhatsApp({
     // Anti-ban: warning signs for the ban-risk score, and WhatsApp's reach-out lock (463).
     onDisconnected: (statusCode) => protection?.onDisconnected(statusCode),
     onReachoutLock: (update) => protection?.onReachoutLock(update),
+    // WhatsApp Business chat labels created, renamed or deleted (on the phone too).
+    onLabelEdit: (edit) => labeler?.onLabelEdit(edit),
     async onConnected() {
       // After every (re)connect, nothing goes out for the random wait on the Timing page.
       protection?.onConnected();
@@ -80,6 +84,7 @@ protection = new Protection({
   holdMs: () => pick(settings.timing().afterConnectMin) * 60_000,
 });
 bot = new Bot({ repo, wa, config, settings, logger, protection });
+labeler = new ChatLabeler({ repo, wa, logger, protection });
 
 const outbox = new OutboxWorker({ repo, wa, config, settings, logger, guard: protection });
 void outbox.run();
@@ -92,6 +97,12 @@ const quietTimer = setInterval(() => {
 // Approvals and rejections waiting for WhatsApp's limits (checked every 15 seconds).
 const groupOpsTimer = setInterval(() => {
   bot?.processGroupOps().catch((err: unknown) => logger.error({ err }, "group operation failed"));
+}, 15_000);
+
+// WhatsApp Business labels on applicants' chats (Waiting, Accepted, Rejected, Blacklisted):
+// one chat at a time, every 15 seconds, apart from approvals and rejections.
+const labelTimer = setInterval(() => {
+  labeler?.process().catch((err: unknown) => logger.error({ err }, "chat label update failed"));
 }, 15_000);
 
 // The ban-risk score goes down with time: look at it once a minute (alerts when the level changes).
@@ -118,6 +129,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     outbox.stop();
     clearInterval(quietTimer);
     clearInterval(groupOpsTimer);
+    clearInterval(labelTimer);
     clearInterval(protectionTimer);
     daily.stop();
     alerts.stop();

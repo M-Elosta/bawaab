@@ -187,6 +187,17 @@ export class BaileysWhatsApp implements WhatsApp {
     return { ok: false, gone, error };
   }
 
+  async createLabel(id: string, name: string, color: number): Promise<void> {
+    // A label edit isn't tied to a chat: Baileys only needs its ID.
+    await this.requireSocket().addLabel("", { id, name, color, deleted: false });
+  }
+
+  async setChatLabel(chatJid: string, labelId: string, on: boolean): Promise<void> {
+    const sock = this.requireSocket();
+    if (on) await sock.addChatLabel(chatJid, labelId);
+    else await sock.removeChatLabel(chatJid, labelId);
+  }
+
   async phoneForJid(jid: string): Promise<string | undefined> {
     if (isPnUser(jid)) return jidDecode(jid)?.user;
     if (isLidUser(jid)) {
@@ -282,6 +293,14 @@ export class BaileysWhatsApp implements WhatsApp {
             await this.safely("onReachoutLock", () => this.opts.events?.onReachoutLock?.({ active: true }));
           }
         }
+      }
+
+      // Chat labels created, renamed or deleted (WhatsApp Business), so the bot knows which exist.
+      const labelEdit = events["labels.edit"];
+      if (labelEdit) {
+        await this.safely("onLabelEdit", () =>
+          this.opts.events?.onLabelEdit?.({ id: labelEdit.id, name: labelEdit.name, deleted: labelEdit.deleted }),
+        );
       }
 
       const join = events["group.join-request"];
