@@ -27,6 +27,14 @@ export class FakeWhatsApp implements WhatsApp {
   pairingRequests: string[] = [];
   unlinkCalls = 0;
   reconnectCalls = 0;
+  /** Chat labels created, by ID. */
+  labels = new Map<string, { name: string; color: number }>();
+  /** Labels on each chat: chat JID -> label IDs. */
+  chatLabels = new Map<string, Set<string>>();
+  /** Every label call, in order: "create 1000", "add 1000 <jid>", "remove 1000 <jid>". */
+  labelCalls: string[] = [];
+  /** Make the next label calls throw (an account that isn't a Business account, say). */
+  failLabels = 0;
 
   isConnected(): boolean {
     return this.connected;
@@ -93,6 +101,33 @@ export class FakeWhatsApp implements WhatsApp {
     const [person] = this.pending.splice(index, 1);
     if (action === "approve" && person) this.members.push(person);
     return { ok: true };
+  }
+
+  async createLabel(id: string, name: string, color: number): Promise<void> {
+    this.labelCall(`create ${id}`);
+    this.labels.set(id, { name, color });
+  }
+
+  async setChatLabel(chatJid: string, labelId: string, on: boolean): Promise<void> {
+    this.labelCall(`${on ? "add" : "remove"} ${labelId} ${chatJid}`);
+    const set = this.chatLabels.get(chatJid) ?? new Set<string>();
+    if (on) set.add(labelId);
+    else set.delete(labelId);
+    this.chatLabels.set(chatJid, set);
+  }
+
+  /** Names of the labels on a chat. */
+  labelsOn(chatJid: string): string[] {
+    return [...(this.chatLabels.get(chatJid) ?? [])].map((id) => this.labels.get(id)?.name ?? id);
+  }
+
+  private labelCall(call: string): void {
+    if (!this.connected) throw new Error("WhatsApp is not connected right now.");
+    if (this.failLabels > 0) {
+      this.failLabels--;
+      throw new Error("fake label failure");
+    }
+    this.labelCalls.push(call);
   }
 
   async phoneForJid(jid: string): Promise<string | undefined> {

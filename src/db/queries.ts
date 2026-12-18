@@ -73,6 +73,16 @@ export interface Contact {
   nudgedAt: string | null;
 }
 
+/** An application whose WhatsApp chat label needs updating. */
+export interface ChatLabelJob {
+  id: number;
+  state: State;
+  requesterJid: string;
+  /** The label on the chat now, as the bot last set it (NULL: none). */
+  label: string | null;
+  failures: number;
+}
+
 export interface AppEvent {
   id: number;
   applicationId: number | null;
@@ -1018,6 +1028,46 @@ export class Repo {
   /** Decided applications, for the decisions export. */
   listDecided(): Application[] {
     return (this.db.prepare("SELECT * FROM applications WHERE decided_at IS NOT NULL ORDER BY decided_at, id").all() as Row[]).map(toApplication);
+  }
+
+  // ── WhatsApp chat labels ─────────────────────────────────────────────────
+
+  /**
+   * The next application whose chat label is behind its state: the oldest change
+   * first. One still waiting for its approval or rejection in WhatsApp is left until
+   * WhatsApp has been told, so the label never runs ahead of the random wait.
+   */
+  nextChatLabelJob(): ChatLabelJob | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id, state, requester_jid, chat_label, chat_label_failures FROM applications
+         WHERE (chat_label_state IS NULL OR chat_label_state != state)
+           AND NOT EXISTS (SELECT 1 FROM group_ops o WHERE o.application_id = applications.id AND o.done_at IS NULL)
+         ORDER BY state_since, id LIMIT 1`,
+      )
+      .get() as { id: number; state: State; requester_jid: string; chat_label: string | null; chat_label_failures: number } | undefined;
+    if (!row) return undefined;
+    return { id: row.id, state: row.state, requesterJid: row.requester_jid, label: row.chat_label, failures: row.chat_label_failures };
+  }
+
+  /** The chat now carries `label` (NULL: none). `forState`: the label is up to date for this state. */
+  setChatLabel(id: number, label: string | null, forState: State | null): void {
+    this.db
+      .prepare("UPDATE applications SET chat_label = ?, chat_label_state = ?, chat_label_failures = CASE WHEN ? IS NULL THEN chat_label_failures ELSE 0 END WHERE id = ?")
+      .run(label, forState, forState, id);
+  }
+
+  /** A try failed. After `giveUpAfter` failures the label is left as it is for this state. Returns the failure count. */
+  chatLabelFailed(id: number, giveUpAfter: number): number {
+    this.db.prepare("UPDATE applications SET chat_label_failures = chat_label_failures + 1 WHERE id = ?").run(id);
+    const failures = (this.db.prepare("SELECT chat_label_failures AS n FROM applications WHERE id = ?").get(id) as { n: number } | undefined)?.n ?? 0;
+    if (failures >= giveUpAfter) this.db.prepare("UPDATE applications SET chat_label_state = state, chat_label_failures = 0 WHERE id = ?").run(id);
+    return failures;
+  }
+
+  /** The chat label the bot last set on an application's chat (for tests and the history). */
+  chatLabelOf(id: number): string | null {
+    return (this.db.prepare("SELECT chat_label FROM applications WHERE id = ?").get(id) as { chat_label: string | null } | undefined)?.chat_label ?? null;
   }
 
   // ── Meta ─────────────────────────────────────────────────────────────────

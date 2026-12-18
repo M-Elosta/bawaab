@@ -83,6 +83,14 @@ export interface WhatsAppEvents {
    * until `endsAt` (unknown when only a 463 error was seen). `active: false` = lifted.
    */
   onReachoutLock?(update: { active: boolean; endsAt?: Date | undefined }): void | Promise<void>;
+  /** A WhatsApp Business chat label was created, renamed or deleted (on the phone, or by the bot). */
+  onLabelEdit?(edit: LabelEdit): void | Promise<void>;
+}
+
+export interface LabelEdit {
+  id: string;
+  name?: string | undefined;
+  deleted?: boolean | undefined;
 }
 
 export interface WhatsApp {
@@ -109,6 +117,10 @@ export interface WhatsApp {
   unlink(): Promise<void>;
   /** Connect again with the saved login (after being replaced by another program). */
   reconnect(): Promise<void>;
+  /** Create (or overwrite) a WhatsApp Business chat label with this ID. Business accounts only. */
+  createLabel(id: string, name: string, color: number): Promise<void>;
+  /** Put a chat label on a chat (`on`), or take it off. Business accounts only. */
+  setChatLabel(chatJid: string, labelId: string, on: boolean): Promise<void>;
 }
 
 /** "ABCD1234" -> "ABCD-1234", the way WhatsApp shows it. */
