@@ -294,12 +294,12 @@ export function whatsappPage(
     body = html`<p>Linked as <strong>${d.linkedNumber ?? "unknown number"}</strong> since ${formatLocal(link.since, ctx.tz)}.</p>
 <form method="get" action="/whatsapp/confirm">
   <input type="hidden" name="action" value="unlink">
-  <button type="submit">Unlink this WhatsApp</button>
+  <button type="submit" class="danger">Unlink this WhatsApp</button>
 </form>`;
   } else if (link.state === "waiting_for_link") {
     body = html`<p>Not linked yet. On the bot's phone: <strong>WhatsApp &gt; Settings &gt; Linked devices &gt; Link a device</strong>, then scan this code.</p>
 <div class="qr">${d.qrSvg ? raw(d.qrSvg) : html`<p>Waiting for a QR code...</p>`}</div>
-<p><small>The code changes every few seconds. This page reloads itself.</small></p>
+<p class="hint">The code changes every few seconds. This page reloads itself.</p>
 <p><a href="/whatsapp/pair">Link with a phone number instead</a> (useful when this page is open on the phone that has to scan).</p>`;
   } else if (link.state === "connecting") {
     body = html`<p>Connecting to WhatsApp... This page reloads itself.</p>`;
@@ -324,9 +324,11 @@ export function whatsappPage(
     "WhatsApp link",
     ctx,
     "whatsapp",
-    html`<h2>${LINK_STATE_LABELS[link.state]}</h2>
-${message(d.notice, d.error)}
-${body}`,
+    html`${message(d.notice, d.error)}
+<section class="card">
+<h2>${LINK_STATE_LABELS[link.state]}</h2>
+${body}
+</section>`,
     waiting ? { refreshSeconds: 5 } : {},
   );
 }
@@ -362,7 +364,7 @@ ${
 <p class="warning">This may not work with Baileys 7.0.2. If nothing happens within a minute, <a href="/whatsapp/pair">ask for a new code</a> or <a href="/whatsapp">use the QR code</a>.</p>`
     : html`<p class="error" role="alert">There is no pairing code for the current connection. <a href="/whatsapp/pair">Ask for a new one</a>.</p>`
 }
-<p><small>This page reloads itself and says "Linked" once it worked.</small></p>`,
+<p class="hint">This page reloads itself and says "Linked" once it worked.</p>`,
     { refreshSeconds: 5 },
   );
 }
@@ -423,16 +425,16 @@ export interface GroupListRow extends GroupRow {
 export const GROUP_SEARCH_LIMIT = 50;
 
 function groupTable(caption: string, rows: GroupListRow[], search: { q: string; adminOnly: boolean }): Html {
-  return html`<div class="scroll"><table>
+  return html`<div class="scroll"><table class="stack">
   <caption>${caption}</caption>
   <thead><tr><th scope="col">Group</th><th scope="col">Members</th><th scope="col">Bot is admin</th><th scope="col">Approve new participants</th><th scope="col">Screening</th><th scope="col">Messages and form</th></tr></thead>
   <tbody>${rows.map(
     (r) => html`<tr>
-    <td dir="auto">${r.label}${r.whatsappName === undefined ? html` <small>(the bot is no longer in this group)</small>` : ""}</td>
-    <td>${r.info ? r.info.size : ""}</td>
-    <td>${r.info ? yesNo(r.info.botIsAdmin) : ""}</td>
-    <td>${r.info ? (r.info.approvalRequired ? "on" : "off") : ""}</td>
-    <td><form method="post" action="/settings/groups/toggle">
+    <td dir="auto" class="first">${r.label}${r.whatsappName === undefined ? html` <small>(the bot is no longer in this group)</small>` : ""}</td>
+    <td data-label="Members">${r.info ? r.info.size : ""}</td>
+    <td data-label="Bot is admin">${r.info ? yesNo(r.info.botIsAdmin) : ""}</td>
+    <td data-label="Approve new participants">${r.info ? (r.info.approvalRequired ? "on" : "off") : ""}</td>
+    <td data-label="Screening"><form method="post" action="/settings/groups/toggle">
       <input type="hidden" name="jid" value="${r.jid}">
       <input type="hidden" name="enable" value="${r.enabled ? "0" : "1"}">
       <input type="hidden" name="q" value="${search.q}">
@@ -470,10 +472,13 @@ export function groupsSettingsPage(
     ctx,
     "groups",
     html`${message(d.notice, d.error)}
-<p><small>Only groups switched on are screened. Join requests for all other groups are ignored completely. A group can be switched on only when the bot is an admin and "Approve new participants" is on.</small></p>
+<p class="hint">Only groups switched on are screened. Join requests for all other groups are ignored completely. A group can be switched on only when the bot is an admin and "Approve new participants" is on.</p>
 ${d.groupsError ? html`<p class="warning" role="alert">${d.groupsError}</p>` : ""}
+<section class="card">
 <h2>Screened groups</h2>
 ${d.screened.length === 0 ? html`<p>No group is switched on yet. Find one below and switch it on.</p>` : groupTable(`Screened (${d.screened.length})`, d.screened, d.search)}
+</section>
+<section class="card">
 <h2>Other groups (${d.otherCount})</h2>
 <form method="get" action="/settings" class="filters">
   <label for="gq">Search by name</label>
@@ -484,16 +489,17 @@ ${d.screened.length === 0 ? html`<p>No group is switched on yet. Find one below 
 </form>
 ${
   !searched
-    ? html`<p><small>Search to see them. Leave the box empty to list them all.</small></p>`
+    ? html`<p class="hint">Search to see them. Leave the box empty to list them all.</p>`
     : d.results!.length === 0
       ? html`<p>No group matches.</p>`
       : html`${groupTable(
           d.results!.length > GROUP_SEARCH_LIMIT ? `Matches: showing ${GROUP_SEARCH_LIMIT} of ${d.results!.length}` : `Matches (${d.results!.length})`,
           d.results!.slice(0, GROUP_SEARCH_LIMIT),
           d.search,
-        )}${d.results!.length > GROUP_SEARCH_LIMIT ? html`<p><small>Type more of the name to narrow it down.</small></p>` : ""}`
+        )}${d.results!.length > GROUP_SEARCH_LIMIT ? html`<p class="hint">Type more of the name to narrow it down.</p>` : ""}`
 }
-<p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>`,
+<p><a href="/settings?refresh=1">Reload the group list from WhatsApp</a></p>
+</section>`,
   );
 }
 
@@ -561,20 +567,21 @@ export function timingPage(
     ctx,
     "timing",
     html`${message(d.notice, d.error)}
+<section class="card">
 <form method="post" action="/settings/timing">
   <p class="sentence">Close requests after ${numberInput("replyDeadlineDays", days, DEADLINE_DAYS_LIMITS, "Days before a request with no reply is closed")} days with no reply</p>
-  ${t.replyDeadlineHours !== days * 24 ? html`<p><small>Now ${t.replyDeadlineHours} hours. Saving sets it to whole days.</small></p>` : ""}
-  <p><small>No reminders: someone who hasn't written gets one short opener, never a second message.</small></p>
+  ${t.replyDeadlineHours !== days * 24 ? html`<p class="hint">Now ${t.replyDeadlineHours} hours. Saving sets it to whole days.</p>` : ""}
+  <p class="hint">No reminders: someone who hasn't written gets one short opener, never a second message.</p>
   <p class="sentence">Send at most ${numberInput("maxPerDay", t.maxPerDay, TIMING_LIMITS.maxPerDay, "Most messages sent a day")} messages a day</p>
   <details open>
     <summary>All timing settings ${d.advancedChanged ? html`<span class="tag">Changed from the defaults</span>` : ""}</summary>
-    <p><small>For each range, a fresh random value is picked every time, so the bot's timing never looks automated. No wait is ever zero. Big numbers are fine: 600 minutes is 10 hours, 2880 minutes is 2 days.</small></p>
+    <p class="hint">For each range, a fresh random value is picked every time, so the bot's timing never looks automated. No wait is ever zero. Big numbers are fine: 600 minutes is 10 hours, 2880 minutes is 2 days.</p>
     ${rangeInputs("afterConnectMin", "After linking a phone, reconnecting, restarting, Start sending or turning sending back on: nothing goes out for (minutes)", t.afterConnectMin)}
-    <p><small>Now ${formatMinutes(t.afterConnectMin.min)} to ${formatMinutes(t.afterConnectMin.max)}. Then the first message waits a little more (see "When sending starts again" below), and the rest go one by one.</small></p>
+    <p class="hint">Now ${formatMinutes(t.afterConnectMin.min)} to ${formatMinutes(t.afterConnectMin.max)}. Then the first message waits a little more (see "When sending starts again" below), and the rest go one by one.</p>
     ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
-    <p><small>Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</small></p>
+    <p class="hint">Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</p>
     ${rangeInputs("morningMin", "Opener, reply, approval or rejection that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
-    <p><small>Now ${formatMinutes(t.morningMin.min)} to ${formatMinutes(t.morningMin.max)} after the quiet hours end.</small></p>
+    <p class="hint">Now ${formatMinutes(t.morningMin.min)} to ${formatMinutes(t.morningMin.max)} after the quiet hours end.</p>
     <fieldset>
       <legend>Openers a day (new contacts)</legend>
       <label for="openersPerDayNew">For a newly linked number</label>
@@ -583,33 +590,33 @@ export function timingPage(
       <input id="newNumberDays" name="newNumberDays" type="number" min="${TIMING_LIMITS.newNumberDays.min}" max="${TIMING_LIMITS.newNumberDays.max}" value="${t.newNumberDays}" required>
       <label for="openersPerDay">After that</label>
       <input id="openersPerDay" name="openersPerDay" type="number" min="${TIMING_LIMITS.openersPerDay.min}" max="${TIMING_LIMITS.openersPerDay.max}" value="${t.openersPerDay}" required>
-      <p><small>Extra ones wait for the next day. If fewer than 30% of the last 10 openers get a reply, openers pause for 24 hours.</small></p>
+      <p class="hint">Extra ones wait for the next day. If fewer than 30% of the last 10 openers get a reply, openers pause for 24 hours.</p>
     </fieldset>
     ${rangeInputs("quietMin", "Quiet period after their last message, before moving them to review (minutes)", t.quietMin)}
-    <p><small>Now ${formatMinutes(t.quietMin.min)} to ${formatMinutes(t.quietMin.max)}.</small></p>
+    <p class="hint">Now ${formatMinutes(t.quietMin.min)} to ${formatMinutes(t.quietMin.max)}.</p>
     ${rangeInputs("gapSec", "Gap between outgoing messages (seconds)", t.gapSec)}
-    <p><small>Now ${formatSeconds(t.gapSec.min)} to ${formatSeconds(t.gapSec.max)}.</small></p>
-    <p><small>Every delay is picked on a bell curve: most picks land near the middle of the range, never outside it.</small></p>
+    <p class="hint">Now ${formatSeconds(t.gapSec.min)} to ${formatSeconds(t.gapSec.max)}.</p>
+    <p class="hint">Every delay is picked on a bell curve: most picks land near the middle of the range, never outside it.</p>
     <fieldset>
       <legend>Quiet hours: no messages of any kind between these times</legend>
       <label for="quietStart">From</label>
       <input id="quietStart" name="quietStart" type="time" value="${t.quietHours.start}" required>
       <label for="quietEnd">To</label>
       <input id="quietEnd" name="quietEnd" type="time" value="${t.quietHours.end}" required>
-      <p><small>Messages due in this time wait and go out after it ends, spread out with the normal gaps. Make both times the same for no quiet hours.</small></p>
+      <p class="hint">Messages due in this time wait and go out after it ends, spread out with the normal gaps. Make both times the same for no quiet hours.</p>
     </fieldset>
     ${rangeInputs("coldGapMin", "Gap between cold messages: openers, to people who haven't written to the bot (minutes)", t.coldGapMin)}
-    <p><small>Now ${formatMinutes(t.coldGapMin.min)} to ${formatMinutes(t.coldGapMin.max)}.</small></p>
+    <p class="hint">Now ${formatMinutes(t.coldGapMin.min)} to ${formatMinutes(t.coldGapMin.max)}.</p>
     ${rangeInputs("warmDelayMin", "Delay before a warm message: replies to someone who wrote to the bot, like \"received\" and your messages from the dashboard (minutes)", t.warmDelayMin)}
-    <p><small>Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones, and never closer than this to each other.</small></p>
+    <p class="hint">Now ${formatMinutes(t.warmDelayMin.min)} to ${formatMinutes(t.warmDelayMin.max)}. Warm messages go before cold ones, and never closer than this to each other.</p>
     ${rangeInputs("releaseColdMin", "When sending starts again after any pause (quiet hours, Start sending, a hold or lock ending): the first cold message, and each approval or rejection that waited, goes this many minutes later (minutes)", t.releaseColdMin)}
-    <p><small>Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together, and never right away.</small></p>
+    <p class="hint">Now ${formatMinutes(t.releaseColdMin.min)} to ${formatMinutes(t.releaseColdMin.max)}. Waiting messages never go out together, and never right away.</p>
     ${rangeInputs("readDelaySec", "Mark an applicant's message as read after (seconds)", t.readDelaySec)}
-    <p><small>Now ${formatSeconds(t.readDelaySec.min)} to ${formatSeconds(t.readDelaySec.max)}.</small></p>
+    <p class="hint">Now ${formatSeconds(t.readDelaySec.min)} to ${formatSeconds(t.readDelaySec.max)}.</p>
     ${rangeInputs("decisionDelayMin", "Approvals and rejections (blacklist ones too): wait after the decision before WhatsApp is told (minutes)", t.decisionDelayMin)}
-    <p><small>Now ${formatMinutes(t.decisionDelayMin.min)} to ${formatMinutes(t.decisionDelayMin.max)}. Never instant, and never in the quiet hours.</small></p>
+    <p class="hint">Now ${formatMinutes(t.decisionDelayMin.min)} to ${formatMinutes(t.decisionDelayMin.max)}. Never instant, and never in the quiet hours.</p>
     ${rangeInputs("groupOpGapSec", "Between two approvals or rejections in WhatsApp (seconds; at most 3 per 10 minutes)", t.groupOpGapSec)}
-    <p><small>Now ${formatSeconds(t.groupOpGapSec.min)} to ${formatSeconds(t.groupOpGapSec.max)}.</small></p>
+    <p class="hint">Now ${formatSeconds(t.groupOpGapSec.min)} to ${formatSeconds(t.groupOpGapSec.max)}.</p>
     <fieldset>
       <legend>Warm-up for a new number</legend>
       <p>${d.warmup.day ? `Warming up: day ${d.warmup.day} of 14, today's cap is ${d.warmup.cap} messages.` : "Not warming up now."}</p>
@@ -617,8 +624,9 @@ export function timingPage(
       <label><input type="checkbox" name="warmup_start_now" value="1"> Start a warm-up now</label>
     </fieldset>
   </details>
-  <p><button type="submit">Save timing</button></p>
-</form>`,
+  <p><button type="submit" class="primary">Save timing</button></p>
+</form>
+</section>`,
   );
 }
 
@@ -631,13 +639,15 @@ export function alertsPage(
     ctx,
     "alerts",
     html`${message(d.notice, d.error)}
+<section class="card">
 <form method="post" action="/settings/alerts">
   <label for="alert_url">Alert URL: an ntfy topic (like https://ntfy.sh/your-secret-topic) or any webhook. Leave empty for no alerts.</label>
   <input id="alert_url" name="alert_url" type="url" maxlength="500" value="${d.alertUrl ?? ""}">
-  <p><small>Sent when WhatsApp is disconnected for more than 10 minutes, when it logs the bot out, when a group loses its admin or approval setting, and when messages fail to send. Each alert is sent once until it clears. The alert text never contains applicant details.</small></p>
+  <p class="hint">Sent when WhatsApp is disconnected for more than 10 minutes, when it logs the bot out, when a group loses its admin or approval setting, and when messages fail to send. Each alert is sent once until it clears. The alert text never contains applicant details.</p>
   <p><label><input type="checkbox" name="notify_review" value="1" ${d.notifyAdminOnReview ? html`checked` : ""}> Also send me (ADMIN_PHONE) a WhatsApp message each time someone reaches Needs review</label></p>
-  <p><button type="submit">Save alerts</button></p>
-</form>`,
+  <p><button type="submit" class="primary">Save alerts</button></p>
+</form>
+</section>`,
   );
 }
 
@@ -647,11 +657,13 @@ export function agentPage(ctx: PageContext, d: { agentMayReject: boolean; notice
     ctx,
     "agent",
     html`${message(d.notice)}
+<section class="card">
 <form method="post" action="/settings/agent">
   <p><label><input type="checkbox" name="agent_may_reject" value="1" ${d.agentMayReject ? html`checked` : ""}> The AI agent may reject applicants</label></p>
-  <p><small>Off by default: the agent can only approve or mark "Needs a human". Blacklisting always stays with the user.</small></p>
-  <p><button type="submit">Save AI agent setting</button></p>
-</form>`,
+  <p class="hint">Off by default: the agent can only approve or mark "Needs a human". Blacklisting always stays with the user.</p>
+  <p><button type="submit" class="primary">Save AI agent setting</button></p>
+</form>
+</section>`,
   );
 }
 
@@ -686,8 +698,9 @@ export function groupSettingsPage(
     html`<h1>Messages and form: <span dir="auto">${d.label}</span></h1>
 ${message(d.notice, d.error)}
 <p>Screening is <strong>${conf.enabled ? "on" : "off"}</strong> for this group. <a href="/settings">Back to Settings</a></p>
+<section class="card">
 <h2>Messages</h2>
-<p><small>Placeholders: {GROUP_NAME} is the name below, {FORM} is the form lines, {DEADLINE} is how long they have to reply (now "${d.deadline}", set on the Timing page). The intro must contain {FORM}.</small></p>
+<p class="hint">Placeholders: {GROUP_NAME} is the name below, {FORM} is the form lines, {DEADLINE} is how long they have to reply (now "${d.deadline}", set on the Timing page). The intro must contain {FORM}.</p>
 <form method="post" action="/settings/groups/${jid}" id="texts-form">
   <label for="name">Group name used in messages</label>
   <input id="name" name="name" required maxlength="100" value="${conf.name}" dir="auto">
@@ -695,9 +708,12 @@ ${message(d.notice, d.error)}
   ${area("received", 2)}
   <label for="openers">Openers: one per line, up to ${MAX_OPENERS}</label>
   <textarea id="openers" name="openers" rows="5" maxlength="${MAX_OPENERS * (MAX_OPENER + 1)}" dir="auto" required>${conf.texts.openers.join("\n")}</textarea>
-  <p><small>When someone asks to join and hasn't written to the bot, it sends one of these, picked at random (never the same one twice in a row). No form: the intro with the form goes only after they reply. Keep them short. {GROUP_NAME} works here too.</small></p>
-  <p><button type="submit">Save messages</button> <small>Saves the messages under "More messages" too.</small></p>
+  <p class="hint">When someone asks to join and hasn't written to the bot, it sends one of these, picked at random (never the same one twice in a row). No form: the intro with the form goes only after they reply. Keep them short. {GROUP_NAME} works here too.</p>
+  <p><button type="submit" class="primary">Save messages</button></p>
+  <p class="hint">Saves the messages under "More messages" too.</p>
 </form>
+</section>
+<section class="card">
 <h2>Text for the group link and description</h2>
 ${
   d.joinText
@@ -705,25 +721,29 @@ ${
 <textarea id="join-text" readonly rows="3" dir="auto">${d.joinText}</textarea>`
     : html`<p>Link WhatsApp first: this needs the bot's number.</p>`
 }
+</section>
 ${formSection(conf.form, `/settings/groups/${jid}/form`)}
+<section class="card">
 <details>
   <summary>More messages: intro versions, also received, approved, rejected, expired</summary>
-  <p><small>Up to two more versions of the intro, worded differently. Each applicant gets one of the versions in use, picked at random, so not everyone receives the exact same text. Leave a version empty to not use it. Each version must contain {FORM}.</small></p>
+  <p class="hint">Up to two more versions of the intro, worded differently. Each applicant gets one of the versions in use, picked at random, so not everyone receives the exact same text. Leave a version empty to not use it. Each version must contain {FORM}.</p>
   ${area("intro2", 8, true)}
   ${area("intro3", 8, true)}
   ${area("alsoReceived", 2, true)}
   ${optional("approved")}
   ${optional("rejected")}
   ${optional("expired")}
-  <p><button type="submit" form="texts-form">Save messages</button></p>
-</details>`,
+  <p><button type="submit" form="texts-form" class="primary">Save messages</button></p>
+</details>
+</section>`,
   );
 }
 
 export function formSection(fields: FormField[], action: string): Html {
   const rows = [...fields, ...(fields.length < MAX_FIELDS ? [{ id: "", label: "", type: "text" as const }] : [])];
-  return html`<h2>Form fields</h2>
-<p><small>The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. A form can have one Name, one ID and one Graduation year field.</small></p>
+  return html`<section class="card">
+<h2>Form fields</h2>
+<p class="hint">The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. A form can have one Name, one ID and one Graduation year field.</p>
 <form method="post" action="${action}">
   <div class="scroll"><table>
     <caption>Fields (${fields.length})</caption>
@@ -743,6 +763,7 @@ export function formSection(fields: FormField[], action: string): Html {
   <p><strong>What each type checks:</strong></p>
   <ul class="types">${FIELD_TYPES.map((t) => html`<li>${FIELD_TYPE_HELP[t]}</li>`)}</ul>
   <input type="hidden" name="count" value="${rows.length}">
-  <p><button type="submit">Save form fields</button></p>
-</form>`;
+  <p><button type="submit" class="primary">Save form fields</button></p>
+</form>
+</section>`;
 }

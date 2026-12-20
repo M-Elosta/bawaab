@@ -176,7 +176,7 @@ describe("/settings: groups", () => {
     const { get } = withApp();
     const { body } = await get("/settings");
     expect(body).toContain("Screened (1)");
-    expect(body).toContain('<td dir="auto">Test Group</td>');
+    expect(body).toContain('<td dir="auto" class="first">Test Group</td>');
     expect(body).toContain('<input type="hidden" name="enable" value="0">'); // Test Group is on: offer "Switch off"
     expect(body).toContain("Other groups (1)");
     expect(body).not.toContain("New Group"); // the rest only after a search

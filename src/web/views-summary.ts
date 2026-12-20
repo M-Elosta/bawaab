@@ -24,7 +24,7 @@ function tile(value: number | string, label: string, tone = "", extra?: string):
   return html`<div class="stat ${tone}"><span class="num">${value}</span><span class="what">${label}${extra ? html` <span class="extra">(${extra})</span>` : ""}</span></div>`;
 }
 
-function countsBlock(ctx: PageContext, c: Counts): Html {
+function countsBlock(c: Counts): Html {
   if (c.requests === 0) return html`<p class="hint">No join requests in this period.</p>`;
   const decided = c.approved + c.rejected;
   const rate = percent(c.approved, decided);
@@ -64,13 +64,13 @@ export function summaryPage(ctx: PageContext, d: SummaryData): Html {
 </nav>
 <section class="card">
 <h2>${only ? html`<span dir="auto">${only.label}</span> ${only.screened ? "" : html`<span class="pill closed">Not screened now</span>`}` : "All groups"}</h2>
-${countsBlock(ctx, d.total)}
+${countsBlock(d.total)}
 </section>
 ${d.groups.length > 1
   ? d.groups.map(
       (g) => html`<section class="card">
 <h2><span dir="auto">${g.label}</span> ${g.screened ? "" : html`<span class="pill closed">Not screened now</span>`}</h2>
-${countsBlock(ctx, g)}
+${countsBlock(g)}
 </section>`,
     )
   : ""}

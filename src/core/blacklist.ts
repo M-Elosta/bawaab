@@ -33,7 +33,7 @@ export interface BlacklistEntry {
   lastHitAt?: string | null;
 }
 
-/** The first entry matching the phone or the Andrew ID (for this group, or every group), if any. */
+/** The first entry matching the phone or the ID (for this group, or every group), if any. */
 export function findMatch(
   entries: readonly BlacklistEntry[],
   who: { phone?: string | null | undefined; andrewId?: string | null | undefined; groupJid?: string | null | undefined },

@@ -10,7 +10,7 @@ export interface Ending {
   text: string;
   /** Decided by the bot on its own (blacklist or no reply), not by a person. */
   auto: boolean;
-  /** Rejected because the phone number or Andrew ID was on the blacklist (or was added to it). */
+  /** Rejected because the phone number or ID was on the blacklist (or was added to it). */
   blacklist: boolean;
 }
 

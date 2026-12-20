@@ -1,7 +1,7 @@
 // The form applicants fill in, and reading their replies. Pure: no I/O.
 //
 // The user chooses the fields in Settings: each has a label and a type.
-// The intro shows them where {FORM} appears ("Name:", "Andrew ID:", ...).
+// The intro shows them where {FORM} appears ("Name:", "ID:", ...).
 // Replies don't have to follow the form: if they do, the fields fill in by
 // themselves; if not, they stay empty and the reviewer reads the conversation.
 import { cleanText, normalizeAndrewId, parseYear, westernDigits } from "./parser.ts";
@@ -63,7 +63,7 @@ export function renderForm(fields: readonly FormField[]): string {
 /**
  * Student ID numbers are not public. Any run of 6 or more digits (Arabic-Indic
  * digits included) is removed from applicant text before it is stored.
- * A digit run glued to letters (an Andrew ID like "a123456") is left alone.
+ * A digit run glued to letters (an ID like "a123456") is left alone.
  */
 export function redactNumbers(text: string): string {
   return westernDigits(text).replace(/(?<![A-Za-z0-9])\d{6,}(?![A-Za-z0-9])/g, "[number removed]");
@@ -151,7 +151,7 @@ export interface FormReading {
   labeled: string[];
 }
 
-/** Read labeled lines ("Andrew ID: aali") from one message. */
+/** Read labeled lines ("ID: aali") from one message. */
 export function readForm(text: string, fields: readonly FormField[], currentYear: number): FormReading {
   const matcher = buildMatcher(fields);
   const reading: FormReading = { answers: {}, labeled: [] };
@@ -189,7 +189,7 @@ export function readConversation(texts: readonly string[], fields: readonly Form
 
 /**
  * The three values the rest of the bot uses (blacklist, duplicate checks, search):
- * the Name field, the Andrew ID field and the year field (a form has at most one of each).
+ * the Name field, the ID field and the year field (a form has at most one of each).
  */
 export function primaryValues(
   answers: Record<string, Answer>,

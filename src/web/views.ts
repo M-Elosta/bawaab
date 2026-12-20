@@ -195,13 +195,12 @@ details summary { cursor: pointer; font-weight: bold; margin: 1rem 0 .5rem; }
   nav.tabs a { min-height: 44px; display: inline-flex; align-items: center; }
   input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px; min-height: 44px; }
   input[type=checkbox], input[type=radio] { width: 1.3rem; height: 1.3rem; }
-  form button { min-height: 48px; }
   main { padding: .7rem; }
   h1 { font-size: 1.35rem; }
   .card { padding: .8rem; }
   dl.fields { grid-template-columns: 1fr; gap: 0; }
   dl.fields dt { font-size: .85rem; margin-top: .5rem; }
-  form button { width: 100%; margin: .25rem 0; }
+  form button { width: 100%; min-height: 48px; margin: .25rem 0; }
   header form button { width: auto; }
   ol.thread li { max-width: 100%; }
   /* Tables become one card per row, each cell with its column name. */
@@ -309,9 +308,9 @@ ${message(undefined, data.error)}
   <input type="hidden" name="next" value="${data.next}">
   <label for="password">Password</label>
   <input id="password" name="password" type="password" required autocomplete="current-password" autofocus>
-  <p><button type="submit">Sign in</button></p>
+  <p><button type="submit" class="primary">Sign in</button></p>
 </form>
-<p><small>Use the user password, or the AI agent password for a browser AI agent.</small></p>`,
+<p class="hint">Use the user password, or the AI agent password for a browser AI agent.</p>`,
   );
 }
 
@@ -600,7 +599,7 @@ ${
     <div class="ut"><span class="mk">⟦${ctx.marker ?? ""}⟧ start</span> <input id="f-${f.id}" name="f_${f.id}" value="${stripMarkers(String(value ?? ""))}" maxlength="200" dir="auto"> <span class="mk">⟦${ctx.marker ?? ""}⟧ end</span></div>
     <span class="source">${sourceText(f.id)}</span>`;
     })}
-    <p><button type="submit">Save fields</button></p>
+    <p><button type="submit" class="primary">Save fields</button></p>
     <p class="hint">Fix a field if their messages say something the bot didn't read. Their messages themselves can't be changed.</p>
   </form>`
       : html`<dl class="fields">${data.fields.map(
@@ -644,7 +643,7 @@ ${
 <form method="get" action="/applications/${app.id}/message">
   <label for="msg">Message to send them on WhatsApp</label>
   <textarea id="msg" name="text" maxlength="2000" dir="auto" required></textarea>
-  <p><button type="submit">Message applicant</button></p>
+  <p><button type="submit" class="primary">Message applicant</button></p>
   <p class="hint">Opens a confirmation page. Sent through the outbox, with the usual delay.</p>
 </form>`
     : ""
@@ -836,9 +835,9 @@ ${
   </select>
   <label for="reason">Reason</label>
   <input id="reason" name="reason" maxlength="300" dir="auto">
-  <p><button type="submit">Add to blacklist</button></p>
+  <p><button type="submit" class="danger">Add to blacklist</button></p>
 </form>`
-        : html`<p><small>Only the user can change the blacklist.</small></p>`
+        : html`<p class="hint">Only the user can change the blacklist.</p>`
     }`,
   );
 }

@@ -2,7 +2,7 @@
 //
 // Expected reply (copied from the intro message):
 //   Name: Ahmed Ali
-//   Andrew ID: aali
+//   ID: aali
 //   Graduation year: 2027
 //
 // All applicant text is untrusted. This file only extracts and validates.

@@ -26,7 +26,7 @@ export const INITIAL_STATES = ["WAITING_REPLY", "REJECTED"] as const satisfies r
 // ├───────────────┼──────────────────────────────────────────────────────────┤
 // │ WAITING_REPLY │ NEEDS_REVIEW  valid reply (or still messy after 2 re-asks)│
 // │               │ EXPIRED       no reply by the deadline (daily job)        │
-// │               │ REJECTED      blacklisted Andrew ID, sweep, or reviewer   │
+// │               │ REJECTED      blacklisted ID, sweep, or reviewer   │
 // │               │ APPROVED      an admin approved them inside WhatsApp      │
 // │               │ CANCELLED     withdrew, or request gone                   │
 // │ NEEDS_REVIEW  │ APPROVED, REJECTED, NEEDS_HUMAN, CANCELLED                │
