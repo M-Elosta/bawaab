@@ -113,7 +113,7 @@ function switchesSection(ctx: PageContext, s: SwitchesData | undefined): Html {
   const receivingOff = s.receivingOffSince !== undefined;
   const form = (action: string, on: boolean, label: string) =>
     ctx.role === "user" ? html`<form method="post" action="${action}"><input type="hidden" name="on" value="${on ? "1" : "0"}"><button type="submit">${label}</button></form>` : "";
-  return html`<h2>Switches</h2>
+  return html`<section class="card"><h2>Switches</h2>
 <dl class="fields">
   <dt>Send messages</dt>
   <dd><strong>${s.sendingOff ? "Off" : "On"}</strong>. ${
@@ -127,7 +127,7 @@ function switchesSection(ctx: PageContext, s: SwitchesData | undefined): Html {
       ? html`Since ${formatLocal(s.receivingOffSince, ctx.tz)}. New messages and join requests are kept, not read and not answered (${s.held} kept so far). Nobody's 3 days run while this is off. When it's turned back on, each one is handled in order with the usual random waits, never all at once.`
       : "New messages and join requests are read and answered as usual."
   } ${receivingOff ? form("/status/receiving", true, "Turn replies on") : form("/status/receiving", false, "Turn replies off")}</dd>
-</dl>`;
+</dl></section>`;
 }
 
 const RISK_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", critical: "Critical" };
@@ -140,24 +140,26 @@ function gateSection(ctx: PageContext, p: ProtectionStatus | undefined, afterCon
   } at ${formatLocal(p.gate.since, ctx.tz)}. Nothing goes out (messages, approvals, rejections) until then. Check the waiting messages below first.</p>
 ${
   ctx.role === "user"
-    ? html`<form method="post" action="/status/start"><button type="submit">Start sending</button> <small>Nothing goes out for ${afterConnectMin ? `a random ${afterConnectMin.min} to ${afterConnectMin.max} minutes` : "a while"} after you press it, then messages go out slowly, one by one.</small></form>`
+    ? html`<form method="post" action="/status/start"><button type="submit" class="primary">Start sending</button></form>
+<p class="hint">Nothing goes out for ${afterConnectMin ? `a random ${afterConnectMin.min} to ${afterConnectMin.max} minutes` : "a while"} after you press it, then messages go out slowly, one by one.</p>`
     : ""
 }`;
 }
 
 function waitingSection(ctx: PageContext, list: StatusData["waitingList"]): Html {
   if (!list || list.length === 0) return html``;
-  return html`<div class="scroll"><table>
+  return html`<div class="scroll"><table class="stack">
   <caption>Waiting messages (${list.length}): about when each would go out</caption>
   <thead><tr><th scope="col">Message</th><th scope="col">To</th><th scope="col">Kind</th><th scope="col">About when</th></tr></thead>
   <tbody>${list.map(
-    (m) => html`<tr><td>${m.kind}</td><td>${m.to}</td><td>${m.cold ? "cold (hasn't written to the bot)" : "warm (a reply)"}</td><td>${m.at ? formatLocal(m.at, ctx.tz) : "not scheduled"}</td></tr>`,
+    (m) =>
+      html`<tr><td class="first">${m.kind}</td><td data-label="To">${m.to}</td><td data-label="Kind">${m.cold ? "cold (hasn't written to the bot)" : "warm (a reply)"}</td><td data-label="About when">${m.at ? formatLocal(m.at, ctx.tz) : "not scheduled"}</td></tr>`,
   )}</tbody>
 </table></div>`;
 }
 
 function protectionSection(ctx: PageContext, p: ProtectionStatus | undefined, groupOps: StatusData["groupOps"]): Html {
-  return html`<h2>Ban protection</h2>
+  return html`<section class="card"><h2>Ban protection</h2>
 ${
   p
     ? html`<dl class="fields">
@@ -174,27 +176,31 @@ ${
   ctx.role === "user"
     ? p.canResume
       ? html`<form method="post" action="/status/resume"><button type="submit">Resume sending</button></form>`
-      : html`<p><button type="button" disabled>Resume sending</button> <small>Possible once the score is below 40. It goes down by itself over time.</small></p>`
+      : html`<p><button type="button" disabled>Resume sending</button></p><p class="hint">Possible once the score is below 40. It goes down by itself over time.</p>`
     : ""
 }`
     : ""
 }`
     : html`<p>Not running.</p>`
 }
+<h3>Approvals and rejections</h3>
 <dl class="fields">
-  <dt>Approvals and rejections waiting</dt><dd>${groupOps.waiting}${groupOps.nextAt ? html`, next at about ${formatLocal(groupOps.nextAt, ctx.tz)}` : ""} <small>(${
-    groupOps.delayMin ? `each waits ${formatMinutes(groupOps.delayMin.min)} to ${formatMinutes(groupOps.delayMin.max)} after the decision, never in the quiet hours; then ` : ""
-  }WhatsApp allows at most 3 per 10 minutes, 30 to 120 seconds apart)</small></dd>
+  <dt>Approvals and rejections waiting</dt><dd>${groupOps.waiting}${groupOps.nextAt ? html`, next at about ${formatLocal(groupOps.nextAt, ctx.tz)}` : ""}</dd>
 </dl>
-${groupOpsSection(ctx, groupOps.list)}`;
+<p class="hint">${
+    groupOps.delayMin ? `Each waits ${formatMinutes(groupOps.delayMin.min)} to ${formatMinutes(groupOps.delayMin.max)} after the decision, never in the quiet hours. Then ` : ""
+  }WhatsApp allows at most 3 per 10 minutes, 30 to 120 seconds apart.</p>
+${groupOpsSection(ctx, groupOps.list)}</section>`;
 }
 
 function groupOpsSection(ctx: PageContext, list: StatusData["groupOps"]["list"]): Html {
   if (!list || list.length === 0) return html``;
-  return html`<div class="scroll"><table>
+  return html`<div class="scroll"><table class="stack">
   <caption>Approvals and rejections waiting (${list.length}): about when each goes to WhatsApp</caption>
   <thead><tr><th scope="col">Applicant</th><th scope="col">Action</th><th scope="col">About when</th></tr></thead>
-  <tbody>${list.map((o) => html`<tr><td>${o.to}</td><td>${o.action === "approve" ? "approve" : "reject"}</td><td>${formatLocal(o.at, ctx.tz)}</td></tr>`)}</tbody>
+  <tbody>${list.map(
+    (o) => html`<tr><td class="first">${o.to}</td><td data-label="Action">${o.action === "approve" ? "approve" : "reject"}</td><td data-label="About when">${formatLocal(o.at, ctx.tz)}</td></tr>`,
+  )}</tbody>
 </table></div>`;
 }
 
@@ -205,7 +211,7 @@ export function statusPage(ctx: PageContext, d: StatusData): Html {
     html`<h1>Status</h1>
 ${message(d.notice, d.error)}
 ${switchesSection(ctx, d.switches)}
-<h2>WhatsApp</h2>
+<section class="card"><h2>WhatsApp</h2>
 <dl class="fields">
   <dt>State</dt><dd>${LINK_STATE_LABELS[d.link.state]} since ${formatLocal(d.link.since, ctx.tz)}</dd>
   ${d.link.reason ? html`<dt>Reason</dt><dd>${d.link.reason}</dd>` : ""}
@@ -213,8 +219,9 @@ ${switchesSection(ctx, d.switches)}
 </dl>
 ${d.link.state !== "connected" ? html`<p class="warning" role="alert">WhatsApp is not connected. Nothing is sent and no requests are handled until it is.</p>` : ""}
 ${ctx.role === "user" ? html`<p><a href="/whatsapp">Manage the WhatsApp link</a></p>` : ""}
+</section>
 
-<h2>Groups being screened</h2>
+<section class="card"><h2>Groups being screened</h2>
 ${
   d.groups.length === 0
     ? html`<p class="warning" role="alert">No group is switched on, so join requests are ignored.${ctx.role === "user" ? html` Switch one on in <a href="/settings">Settings</a>.` : ""}</p>`
@@ -236,8 +243,9 @@ ${warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`)}`;
       })
 }
 ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are screened</a></p>` : ""}
+</section>
 
-<h2>Outbox</h2>
+<section class="card"><h2>Outbox</h2>
 ${gateSection(ctx, d.protection, d.switches?.afterConnectMin)}
 <dl class="fields">
   ${d.outbox.quietUntil ? html`<dt>Quiet hours</dt><dd>Quiet hours until ${formatClock(d.outbox.quietUntil, ctx.tz)}</dd>` : ""}
@@ -252,7 +260,7 @@ ${
   d.openers
     ? html`<h3>Openers (first messages to people who haven't written)</h3>
 <dl class="fields">
-  <dt>Today</dt><dd>${d.openers.sentToday} of ${d.openers.cap} <small>(extra ones wait for tomorrow)</small></dd>
+  <dt>Today</dt><dd>${d.openers.sentToday} of ${d.openers.cap}, extra ones wait for tomorrow</dd>
   <dt>Reply rate</dt><dd>${
     d.openers.replyRate === undefined ? "not enough openers yet (needs 10 that had a day to get a reply)" : `${Math.round(d.openers.replyRate * 100)}% of the last 10 got a reply`
   }</dd>
@@ -260,15 +268,16 @@ ${
 </dl>`
     : ""
 }
+</section>
 
 ${protectionSection(ctx, d.protection, d.groupOps)}
 
-<h2>Daily job</h2>
+<section class="card"><h2>Daily job</h2>
 <dl class="fields">
   <dt>Today's Fajr</dt><dd>${d.daily.todaysFajr}</dd>
   <dt>Last run</dt><dd>${d.daily.lastRun ?? "never"}</dd>
   <dt>Next run</dt><dd>${d.daily.nextRun === "due" ? "now (as soon as WhatsApp is connected)" : d.daily.nextRun}</dd>
-</dl>`,
+</dl></section>`,
   );
 }
 

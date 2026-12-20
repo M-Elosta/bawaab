@@ -105,9 +105,9 @@ describe("approvals and rejections are never instant", () => {
     expect(t.wa.updates).toEqual([]);
     expect(t.repo.getApplication(1)!.state).toBe("NEEDS_REVIEW");
     const status = await (await t.web().request("/status")).text();
-    expect(status).toContain("each waits 20 minutes to 4 hours after the decision, never in the quiet hours");
+    expect(status).toContain("Each waits 20 minutes to 4 hours after the decision, never in the quiet hours");
     expect(status).toContain("<caption>Approvals and rejections waiting (1): about when each goes to WhatsApp</caption>");
-    expect(status).toContain("<tr><td>Applicant #1</td><td>approve</td>");
+    expect(status).toContain('<tr><td class="first">Applicant #1</td><td data-label="Action">approve</td>');
     await t.runDecisions();
     expect(t.repo.getApplication(1)!.state).toBe("APPROVED");
   });

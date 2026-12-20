@@ -52,7 +52,7 @@ describe("/status", () => {
     ] as const) {
       t.wa.status = { state, since: "2026-12-10T08:00:00.000Z", reason: state === "logged_out" ? "Logged out from the phone" : undefined };
       const { body } = await get("/status");
-      expect(body).toContain(`${label} since 2026-12-10 11:00`);
+      expect(body).toContain(`${label} since 10 Dec 2026, 11:00`);
       expect(body).toContain("WhatsApp is not connected");
     }
     expect((await get("/status")).body).toContain("not linked");

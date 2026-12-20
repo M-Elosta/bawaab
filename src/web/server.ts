@@ -167,10 +167,10 @@ export function createApp(deps: WebDeps): Hono<Env> {
   const app = new Hono<Env>();
   const ctx = (c: Context<Env>): PageContext => {
     const role = c.get("role");
-    if (!role) return { tz: config.TZ };
+    if (!role) return { tz: config.TZ, path: c.req.path };
     const counts = repo.countByState();
     const halted = [deps.protection?.pauseLabel(), settings.receivingOff() ? "replies off" : undefined].filter((x): x is string => !!x);
-    return { tz: config.TZ, role, linkState: wa.linkStatus().state, halted, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
+    return { tz: config.TZ, path: c.req.path, role, linkState: wa.linkStatus().state, halted, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
   };
   const perms = (): Permissions => ({ agentMayReject: repo.getMeta("agent_may_reject") === "1" });
 

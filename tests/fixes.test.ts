@@ -275,7 +275,7 @@ describe("applications list", () => {
   it("the active tab is highlighted: the CSS is not HTML-escaped", async () => {
     const t = setup();
     const body = await (await t.web().request("/?tab=human")).text();
-    expect(body).toContain('nav.tabs a[aria-current="page"] { background: #0d3b2e;');
+    expect(body).toContain('nav.tabs a[aria-current="page"] { background: var(--green);');
     expect(body).not.toContain("&quot;page&quot;");
     expect(body).toMatch(/<a href="\/\?tab=human" aria-current="page">Needs a human/);
   });
@@ -293,7 +293,7 @@ describe("applications list", () => {
     const done = await (await t.web().request("/?tab=done")).text();
     expect(done).toContain('<th scope="col">Decided</th>');
     expect(done).not.toContain("Waiting since");
-    expect(done).toContain("<td>Approved by you</td>");
+    expect(done).toContain('<td data-label="How it ended">Approved by you</td>');
     expect(t.repo.getApplication(id)!.stateSince).toBe(t.repo.getApplication(id)!.decidedAt);
   });
 
@@ -301,7 +301,7 @@ describe("applications list", () => {
     const t = setup();
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     const body = await (await t.web().request("/?tab=waiting")).text();
-    expect(body).toContain("<td>No</td>");
+    expect(body).toContain('<td data-label="Replied">No</td>');
   });
 });
 

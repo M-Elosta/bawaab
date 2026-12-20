@@ -175,7 +175,7 @@ describe("reach-out lock (463)", () => {
     expect(await t.outbox.step()).toBe("waiting"); // the intro waits
     expect(t.outbox.nextDueAt()?.getTime()).toBe(endsAt.getTime() + 10 * MIN);
     const status = await (await t.web().request("/status")).text();
-    expect(status).toContain("New contacts blocked until 2026-12-10 12:40");
+    expect(status).toContain("New contacts blocked until 10 Dec 2026, 12:40");
     t.setNow(new Date(endsAt.getTime() + 10 * MIN).toISOString());
     // The lock is over: the first cold message goes 10 minutes to 3 hours later, never right away (95 minutes at random 0.5).
     expect(await t.outbox.step()).toBe("waiting");

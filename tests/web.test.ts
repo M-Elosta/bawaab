@@ -176,7 +176,7 @@ describe("actions", () => {
     expect(t.repo.getApplication(id)).toMatchObject({ state: "NEEDS_HUMAN", humanReason: "Not found in directory." });
     expect(t.wa.updates).toHaveLength(0);
     const list = await (await t.web("user").request("/?tab=human")).text();
-    expect(list).toContain('<td dir="auto">Not found in directory.</td>');
+    expect(list).toContain('<td dir="auto" data-label="Reason">Not found in directory.</td>');
   });
 
   it("the server refuses reject for the AI agent, even if it posts directly", async () => {

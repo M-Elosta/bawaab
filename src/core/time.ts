@@ -29,13 +29,15 @@ export function localYear(date: Date, tz = DEFAULT_TZ): number {
   return Number(parts(date, tz).year);
 }
 
-/** "2026-12-11T05:30:00.000Z" -> "2026-12-11 08:30" in Asia/Qatar. Empty string for null. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-12-11T05:30:00.000Z" -> "11 Dec 2026, 08:30" in Asia/Qatar. Empty string for null. */
 export function formatLocal(iso: string | null | undefined, tz = DEFAULT_TZ): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   const p = parts(d, tz);
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  return `${Number(p.day)} ${MONTHS[Number(p.month) - 1]} ${p.year}, ${p.hour}:${p.minute}`;
 }
 
 /** "15:42" in the given time zone. */

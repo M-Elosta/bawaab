@@ -178,7 +178,7 @@ describe("editing applicant fields", () => {
     const page = await (await t.web().request(`/applications/${id}`)).text();
     expect(page).toContain('<li class="out">');
     expect(page).toContain('<li class="in">');
-    expect(page).toMatch(/Applicant \(untrusted\), \d{4}-\d\d-\d\d \d\d:\d\d/);
+    expect(page).toMatch(/Applicant \(untrusted\), \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d/);
   });
 });
 

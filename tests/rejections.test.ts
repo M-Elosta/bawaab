@@ -149,10 +149,10 @@ describe("blacklist visibility", () => {
     expect(entries.find((e) => e.value === "spammer1")).toMatchObject({ hits: 0, lastHitAt: null });
     const page = await (await t.web().request("/blacklist")).text();
     expect(page).toContain('<th scope="col">Rejected</th><th scope="col">Last rejected</th>');
-    expect(page).toContain("<td>1 time</td>");
-    expect(page).toContain("<td>2026-12-10 12:00</td>");
-    expect(page).toContain("<td>0 times</td>");
-    expect(page).toContain("<td>never</td>");
+    expect(page).toContain('<td data-label="Rejected">1 time</td>');
+    expect(page).toContain('<td data-label="Last rejected">10 Dec 2026, 12:00</td>');
+    expect(page).toContain('<td data-label="Rejected">0 times</td>');
+    expect(page).toContain('<td data-label="Last rejected">never</td>');
   });
 
   it("an Andrew ID on the blacklist counts when it rejects someone after they reply", async () => {
