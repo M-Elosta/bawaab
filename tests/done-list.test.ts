@@ -59,7 +59,7 @@ describe("the Done list", () => {
     // The applicant pages say how it ended, not just "Rejected" or "Cancelled".
     const gone = await (await t.web().request(`/applications/${second!.id}`)).text();
     expect(gone).toContain(`<h1>Applicant #${second!.id}: Withdrawn</h1>`);
-    expect(gone).toContain("<dt>State</dt><dd>Withdrawn</dd>");
+    expect(gone).toContain('<dt>State</dt><dd><span class="pill closed">Withdrawn</span></dd>');
     expect(gone).toContain("<dt>How it ended</dt><dd>Withdrawn: they removed their join request themselves</dd>");
     const blacklisted = await (await t.web().request(`/applications/${first!.id}`)).text();
     expect(blacklisted).toContain(`<h1>Applicant #${first!.id}: Rejected and blacklisted</h1>`);
@@ -96,7 +96,7 @@ describe("the Done list", () => {
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     const id = t.repo.listApplications()[0]!.id;
     const page = await (await t.web().request(`/applications/${id}`)).text();
-    expect(page).toContain("<dt>State</dt><dd>Waiting for reply</dd>");
+    expect(page).toContain('<dt>State</dt><dd><span class="pill waiting">Waiting for reply</span></dd>');
     expect(page).not.toContain("How it ended");
   });
 });
@@ -113,7 +113,7 @@ describe("the countdown on Waiting for reply", () => {
     await t.flush();
     t.advance(23 * HOUR);
     page = await (await t.web().request("/?tab=waiting")).text();
-    expect(page).toContain("<td>2 days 1 hour left</td>");
+    expect(page).toContain('<td data-label="Time left">2 days 1 hour left</td>');
     expect(page).toContain("never right away");
   });
 

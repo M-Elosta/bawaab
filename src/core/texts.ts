@@ -24,24 +24,24 @@ export interface GroupTexts {
 }
 
 export const DEFAULT_TEXTS: GroupTexts = {
-  intro: `Assalamu alaikum,
+  intro: `Hi,
 Thank you for your interest in joining {GROUP_NAME}.
 
-To confirm you're a CMU student, please copy this message, fill it in, and send it back:
+Before we let you in, please copy this message, fill it in, and send it back:
 
 {FORM}
 
-We only use these details to confirm you're a CMU student, and delete them within 30 days of a decision.
+We only use these details to check your request, and delete them within 30 days of a decision.
 
 If we don't hear back within {DEADLINE}, your request will be closed.`,
   intro2: "",
   intro3: "",
   openers: [
-    "Assalamu alaikum, saw your request to join {GROUP_NAME}",
-    "Salam, got your request for {GROUP_NAME}, do you have a minute for a couple of quick questions?",
-    "Assalamu alaikum 👋 this is the {GROUP_NAME} admin, about your join request",
+    "Hi, I saw your request to join {GROUP_NAME}",
+    "Hi, got your request for {GROUP_NAME}, do you have a minute for a couple of quick questions?",
+    "Hi 👋 this is the {GROUP_NAME} admin, about your join request",
   ],
-  reminder: `Assalamu alaikum, a quick reminder: please reply with your details so we can review your request to join {GROUP_NAME}:
+  reminder: `Hi, a quick reminder: please reply with your details so we can review your request to join {GROUP_NAME}:
 
 {FORM}
 

@@ -38,7 +38,7 @@ describe("form fields (pure)", () => {
 
   it("renders {FORM} as one line per field", () => {
     expect(renderForm(fields)).toBe("Full name:\nMajor (as on your ID card):\nAndrew ID:\nClass of:");
-    expect(renderForm(DEFAULT_FORM)).toBe("Name:\nAndrew ID (the part before @andrew.cmu.edu):\nGraduation year:");
+    expect(renderForm(DEFAULT_FORM)).toBe("Name:\nID (the part of your email before the @):\nGraduation year:");
   });
 
   it("rejects digits-only Andrew IDs and removes runs of 6+ digits", () => {
@@ -157,7 +157,7 @@ describe("editing applicant fields", () => {
     expect(event.detail).not.toContain("aali");
     const page = await (await t.web("user").request(`/applications/${id}`)).text();
     const box = page.slice(page.indexOf('id="read-fields"'), page.indexOf('id="decide"'));
-    expect(box).toMatch(/Andrew ID \(the part before @andrew\.cmu\.edu\) changed from <span class="ut">.*aali.*<\/span> to <span class="ut">.*aali2/s);
+    expect(box).toMatch(/ID \(the part of your email before the @\) changed from <span class="ut">.*aali.*<\/span> to <span class="ut">.*aali2/s);
     expect(box).toContain("Source: edited by AI agent");
     expect(page.slice(page.indexOf('id="decide"'))).not.toContain("aali");
   });
@@ -178,7 +178,7 @@ describe("editing applicant fields", () => {
     const page = await (await t.web().request(`/applications/${id}`)).text();
     expect(page).toContain('<li class="out">');
     expect(page).toContain('<li class="in">');
-    expect(page).toMatch(/Applicant \(untrusted\), \d{4}-\d\d-\d\d \d\d:\d\d/);
+    expect(page).toMatch(/Applicant \(untrusted\), \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d/);
   });
 });
 

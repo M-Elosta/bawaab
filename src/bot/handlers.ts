@@ -525,13 +525,13 @@ export class Bot {
     repo.enqueue({ kind: "alert", toJid: phoneToJid(config.ADMIN_PHONE), body: `Bawwab: Applicant #${applicationId} is waiting for review.${link}`, applicationId: null });
   }
 
-  /** Answers plus the name / Andrew ID / year columns derived from them. */
+  /** Answers plus the name / ID / year columns derived from them. */
   private answerFields(groupJid: string, answers: Record<string, Answer>, sources: Record<string, AnswerSource>): ApplicationUpdate {
     const p = primaryValues(answers, this.deps.settings.groups.formFor(groupJid));
     return { answers, answerSources: sources, name: p.name, andrewId: p.andrewId, gradYear: p.gradYear };
   }
 
-  /** Blacklisted phone or Andrew ID: save what we read, reject in WhatsApp, no message. */
+  /** Blacklisted phone or ID: save what we read, reject in WhatsApp, no message. */
   private async rejectIfBlacklisted(
     app: Application,
     phone: string | undefined,
@@ -544,7 +544,7 @@ export class Bot {
     const result = await this.decide(app.id, "reject", "REJECTED", {
       actor: "bot",
       action: "blacklisted",
-      detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
+      detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "ID"}. Rejected without a message.`,
     });
     if (result.ok) this.deps.repo.recordBlacklistHit(blacklisted.id);
     else this.deps.logger.warn({ applicationId: app.id, error: result.error }, "could not reject blacklisted applicant");

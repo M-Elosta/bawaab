@@ -5,8 +5,8 @@
 // WhatsApp, seeded with five applicants. Nothing touches real WhatsApp, so
 // it can run next to the real bot.
 //
-// The "clean match" must be a real directory entry, so pass a real person
-// (for example yourself). The other four are derived from it.
+// Pass a person your reviewer can find wherever your group checks people (for
+// example yourself): that one is the clean match. The other four are derived from it.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -39,11 +39,10 @@ const andrewId = values["andrew-id"] ? normalizeAndrewId(values["andrew-id"]) : 
 const year = Number(values.year);
 if (!name || !andrewId || !Number.isInteger(year)) {
   console.error('Usage: npm run review-demo -- --name "Your Name" --andrew-id yourid --year 2027');
-  console.error("Use a real person who is in the CMU directory (for example yourself): that is the one clean match.");
+  console.error("Use a real person your reviewer can find (for example yourself): that is the one clean match.");
   process.exit(1);
 }
 
-const directory = process.env.DIRECTORY_LOOKUP_URL?.includes("{ANDREW_ID}") ? process.env.DIRECTORY_LOOKUP_URL : undefined;
 const tz = "Asia/Qatar";
 
 ensureDataDirs();
@@ -68,7 +67,6 @@ const config = parseConfig({
   USER_PASSWORD_HASH: hashPassword(userPassword),
   AGENT_PASSWORD_HASH: hashPassword(agentPassword),
   TZ: tz,
-  DIRECTORY_LOOKUP_URL: directory,
 });
 const settings = new Settings(repo, config);
 // The anti-ban protections run too (no alerts: the demo has no alert URL), so Status shows them.

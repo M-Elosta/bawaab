@@ -149,10 +149,10 @@ describe("blacklist visibility", () => {
     expect(entries.find((e) => e.value === "spammer1")).toMatchObject({ hits: 0, lastHitAt: null });
     const page = await (await t.web().request("/blacklist")).text();
     expect(page).toContain('<th scope="col">Rejected</th><th scope="col">Last rejected</th>');
-    expect(page).toContain("<td>1 time</td>");
-    expect(page).toContain("<td>2026-12-10 12:00</td>");
-    expect(page).toContain("<td>0 times</td>");
-    expect(page).toContain("<td>never</td>");
+    expect(page).toContain('<td data-label="Rejected">1 time</td>');
+    expect(page).toContain('<td data-label="Last rejected">10 Dec 2026, 12:00</td>');
+    expect(page).toContain('<td data-label="Rejected">0 times</td>');
+    expect(page).toContain('<td data-label="Last rejected">never</td>');
   });
 
   it("an Andrew ID on the blacklist counts when it rejects someone after they reply", async () => {
@@ -166,20 +166,19 @@ describe("blacklist visibility", () => {
 });
 
 describe("groups without an Andrew ID field", () => {
-  it("hide the 'No Andrew ID / open the CMU directory' text", async () => {
+  it("hide the 'No ID was found' text", async () => {
     const t = setup();
     t.settings.groups.save(GROUP, { form: [{ id: "name", label: "Name", type: "name" }], texts: { ...DEFAULT_TEXTS } });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await t.reply("Name: Sample Applicant", LID);
     const id = t.repo.listApplications()[0]!.id;
     const body = await (await t.web().request(`/applications/${id}`)).text();
-    expect(body).not.toContain("No Andrew ID was found");
-    expect(body).not.toContain("Open the CMU directory");
+    expect(body).not.toContain("No ID was found");
     // With the default form (it has an Andrew ID field) the text is there.
     const other = setup();
     await other.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await other.reply("Name: Sample Applicant", LID);
     const withField = await (await other.web().request(`/applications/${other.repo.listApplications()[0]!.id}`)).text();
-    expect(withField).toContain("No Andrew ID was found");
+    expect(withField).toContain("No ID was found");
   });
 });

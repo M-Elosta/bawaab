@@ -35,7 +35,6 @@ describe("parseConfig", () => {
     expect(c.SEND_DELAY_MAX_SEC).toBe(90);
     expect(c.PORT).toBe(8080);
     expect(c.TZ).toBe("Asia/Qatar");
-    expect(c.DIRECTORY_LOOKUP_URL).toBeUndefined();
   });
 
   it("turns number strings into numbers", () => {
@@ -46,8 +45,8 @@ describe("parseConfig", () => {
   });
 
   it("treats blank and whitespace-only values as not set", () => {
-    const c = parseConfig({ ...valid, DIRECTORY_LOOKUP_URL: "", PORT: "   " });
-    expect(c.DIRECTORY_LOOKUP_URL).toBeUndefined();
+    const c = parseConfig({ ...valid, GROUP_NAME: "", PORT: "   " });
+    expect(c.GROUP_NAME).toBeUndefined();
     expect(c.PORT).toBe(8080);
   });
 
@@ -102,11 +101,8 @@ describe("parseConfig", () => {
     expect(() => parseConfig({ ...valid, REMINDER_AFTER_HOURS: "72", REPLY_DEADLINE_HOURS: "72" })).not.toThrow();
   });
 
-  it("accepts a directory URL with or without {ANDREW_ID}", () => {
-    expect(parseConfig({ ...valid, DIRECTORY_LOOKUP_URL: "https://www.cmu.edu/directory-contact" }).DIRECTORY_LOOKUP_URL).toBe("https://www.cmu.edu/directory-contact");
-    expect(parseConfig({ ...valid, DIRECTORY_LOOKUP_URL: "https://directory.example.edu/?q={ANDREW_ID}" }).DIRECTORY_LOOKUP_URL).toContain(
-      "{ANDREW_ID}",
-    );
+  it("ignores DIRECTORY_LOOKUP_URL from an old .env (the directory link was removed)", () => {
+    expect(() => parseConfig({ ...valid, DIRECTORY_LOOKUP_URL: "https://directory.example.edu/" })).not.toThrow();
   });
 
   it("listens on 127.0.0.1 unless HOST says otherwise", () => {
@@ -117,7 +113,6 @@ describe("parseConfig", () => {
 
   it("rejects bad URLs and unknown time zones", () => {
     expect(errorOf({ ...valid, DASHBOARD_URL: "not a url" })).toContain("DASHBOARD_URL:");
-    expect(errorOf({ ...valid, DIRECTORY_LOOKUP_URL: "javascript:alert(1)" })).toContain("DIRECTORY_LOOKUP_URL:");
     expect(errorOf({ ...valid, TZ: "Mars/Olympus" })).toContain("TZ:");
   });
 });

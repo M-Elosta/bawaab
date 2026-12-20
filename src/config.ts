@@ -36,9 +36,6 @@ const schema = z
       .string({ error: "is required" })
       .regex(/^\d{8,15}$/, { error: "must be digits only, with country code, e.g. 97412345678" }),
     DASHBOARD_URL: z.url({ protocol: /^https?$/, error: "must be a full http(s) URL" }),
-    DIRECTORY_LOOKUP_URL: z
-      .url({ protocol: /^https?$/, error: "must be a full http(s) URL or blank" })
-      .optional(),
     LAT: z.coerce.number({ error: "must be a number" }).min(-90).max(90).default(25.2854),
     LNG: z.coerce.number({ error: "must be a number" }).min(-180).max(180).default(51.531),
     FAJR_OFFSET_MINUTES: int(-120, 120).default(0),
@@ -96,7 +93,6 @@ export function formatConfigSummary(c: Config): string {
     `  admin phone:  ${maskPhone(c.ADMIN_PHONE)}`,
     `  logins:       user${c.AGENT_PASSWORD_HASH ? " and AI agent" : " only (no AGENT_PASSWORD_HASH)"}`,
     `  dashboard:    ${c.DASHBOARD_URL} (served on ${c.HOST}:${c.PORT})`,
-    `  directory:    ${c.DIRECTORY_LOOKUP_URL ?? "(not set)"}`,
     `  fajr:         lat ${c.LAT}, lng ${c.LNG}, offset ${c.FAJR_OFFSET_MINUTES} min, shown in ${c.TZ}`,
     `  timing:       expire after ${c.REPLY_DEADLINE_HOURS}h, wipe after ${c.RETENTION_DAYS} days`,
     `  sending:      max ${c.MAX_MESSAGES_PER_DAY}/day, ${c.SEND_DELAY_MIN_SEC}-${c.SEND_DELAY_MAX_SEC}s between messages`,

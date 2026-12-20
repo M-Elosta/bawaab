@@ -52,7 +52,7 @@ describe("/status", () => {
     ] as const) {
       t.wa.status = { state, since: "2026-12-10T08:00:00.000Z", reason: state === "logged_out" ? "Logged out from the phone" : undefined };
       const { body } = await get("/status");
-      expect(body).toContain(`${label} since 2026-12-10 11:00`);
+      expect(body).toContain(`${label} since 10 Dec 2026, 11:00`);
       expect(body).toContain("WhatsApp is not connected");
     }
     expect((await get("/status")).body).toContain("not linked");
@@ -176,7 +176,7 @@ describe("/settings: groups", () => {
     const { get } = withApp();
     const { body } = await get("/settings");
     expect(body).toContain("Screened (1)");
-    expect(body).toContain('<td dir="auto">Test Group</td>');
+    expect(body).toContain('<td dir="auto" class="first">Test Group</td>');
     expect(body).toContain('<input type="hidden" name="enable" value="0">'); // Test Group is on: offer "Switch off"
     expect(body).toContain("Other groups (1)");
     expect(body).not.toContain("New Group"); // the rest only after a search
@@ -209,7 +209,7 @@ describe("/settings: groups", () => {
   it("each group has its own name, message texts and form", async () => {
     const { t, get, post } = withApp();
     const page = await get(`/settings/groups/${encodeURIComponent(GROUP)}`);
-    expect(page.body).toContain("We only use these details to confirm you&#39;re a CMU student");
+    expect(page.body).toContain("We only use these details to check your request");
     expect(page.body).toContain('name="expired_on" value="1" form="texts-form" checked');
     expect(page.body).not.toContain('name="approved_on" value="1" checked');
     const bad = await post(`/settings/groups/${encodeURIComponent(GROUP)}`, {

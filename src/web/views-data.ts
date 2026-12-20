@@ -14,6 +14,7 @@ export function exportPage(ctx: PageContext, d: { notice?: string | undefined; e
 ${settingsTabs("data")}
 ${message(d.notice, d.error)}
 <p>Use these to move Bawwab to a new server: export here, import on the new one.</p>
+<section class="card">
 <h2>Export</h2>
 <ul>
   <li><a href="/export/blacklist.csv">Blacklist as CSV</a> (opens in a spreadsheet)</li>
@@ -21,13 +22,17 @@ ${message(d.notice, d.error)}
   <li><a href="/export/settings.json">Settings as JSON</a>: groups, their messages and form fields, timing, the AI agent setting</li>
   <li><a href="/export/decisions">Decisions as CSV</a> (contains personal data, see the next page)</li>
 </ul>
-<p><small>Applications and conversations are not part of a normal export. The WhatsApp login is never exported: link the new server with a fresh QR code.</small></p>
+<p class="hint">Applications and conversations are not part of a normal export. The WhatsApp login is never exported: link the new server with a fresh QR code.</p>
+</section>
+<section class="card">
 <h2 id="import">Import</h2>
 <form method="post" action="/import" enctype="multipart/form-data">
   <label for="file">A blacklist (CSV or JSON) or settings (JSON) file exported from Bawwab</label>
   <input id="file" name="file" type="file" accept=".csv,.json,text/csv,application/json" required>
-  <p><button type="submit">Upload and preview</button> <small>Nothing changes until you confirm on the next page.</small></p>
-</form>`,
+  <p><button type="submit">Upload and preview</button></p>
+  <p class="hint">Nothing changes until you confirm on the next page.</p>
+</form>
+</section>`,
   );
 }
 
@@ -36,7 +41,7 @@ export function decisionsWarningPage(ctx: PageContext): Html {
     "Export decisions",
     ctx,
     html`<h1>Export decisions</h1>
-<p class="warning" role="alert">This file holds personal data: applicants' names, Andrew IDs, graduation years and phone numbers, with each decision. It does not include their messages. Store it privately and delete it when you no longer need it.</p>
+<p class="warning" role="alert">This file holds personal data: applicants' names, IDs, graduation years and phone numbers, with each decision. It does not include their messages. Store it privately and delete it when you no longer need it.</p>
 <p><a class="button" href="/export/decisions.csv?ok=1">Download the decisions CSV</a></p>
 <p><a href="/export">Back</a></p>`,
   );
@@ -61,7 +66,7 @@ ${
     ? html`<div class="scroll"><table><caption>New entries</caption>
   <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th></tr></thead>
   <tbody>${d.fresh.map(
-    (e) => html`<tr><td>${e.kind === "phone" ? "Phone" : "Andrew ID"}</td><td>${e.kind === "phone" ? `+${e.value}` : e.value}</td><td>${e.groupJid ?? "All groups"}</td><td dir="auto">${e.reason ?? ""}</td></tr>`,
+    (e) => html`<tr><td>${e.kind === "phone" ? "Phone" : "ID"}</td><td>${e.kind === "phone" ? `+${e.value}` : e.value}</td><td>${e.groupJid ?? "All groups"}</td><td dir="auto">${e.reason ?? ""}</td></tr>`,
   )}</tbody></table></div>`
     : ""
 }`

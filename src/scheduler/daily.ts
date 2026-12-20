@@ -47,7 +47,7 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
     const result = await bot.decide(app.id, "reject", "REJECTED", {
       actor: "bot",
       action: "blacklisted",
-      detail: `Matches a blacklisted ${entry.kind === "phone" ? "phone number" : "Andrew ID"}. Rejected without a message.`,
+      detail: `Matches a blacklisted ${entry.kind === "phone" ? "phone number" : "ID"}. Rejected without a message.`,
     });
     if (result.ok) {
       repo.recordBlacklistHit(entry.id);

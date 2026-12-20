@@ -199,6 +199,6 @@ describe("Timing and Status pages", () => {
     await t.outbox.step();
     const body = await (await t.web().request("/status")).text();
     expect(body).toContain("Quiet hours until 08:00");
-    expect(body).toContain("<dt>Next message due</dt><dd>2026-12-11 09:33</dd>"); // its own random time after 08:00
+    expect(body).toContain("<dt>Next message due</dt><dd>11 Dec 2026, 09:33</dd>"); // its own random time after 08:00
   });
 });

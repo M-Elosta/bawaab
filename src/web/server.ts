@@ -41,6 +41,8 @@ import {
   type ImportedSettings,
 } from "../core/importing.ts";
 import { decisionsWarningPage, exportPage, importPreviewPage } from "./views-data.ts";
+import { summaryPage } from "./views-summary.ts";
+import { isPeriod, periodStart, summarize, type Period } from "../core/summary.ts";
 import { nearBlacklist, reviewWarnings } from "../core/checks.ts";
 import { randomBytes } from "node:crypto";
 import { WIPED } from "../db/queries.ts";
@@ -77,7 +79,6 @@ import {
   messageConfirmPage,
   newMarkerCode,
   TABS,
-  type DirectoryLink,
   type Tab,
   blacklistConfirmRemovePage,
   blacklistPage,
@@ -97,7 +98,7 @@ export interface WebDeps {
   settings: Settings;
   config: Pick<
     Config,
-    "TZ" | "DIRECTORY_LOOKUP_URL" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY" | "USER_PASSWORD_HASH" | "AGENT_PASSWORD_HASH"
+    "TZ" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY" | "USER_PASSWORD_HASH" | "AGENT_PASSWORD_HASH"
   >;
   logger: Logger;
   /** Wrong-password slowdown. Tests pass their own. */
@@ -149,28 +150,16 @@ function str(value: unknown, max = 2000): string {
 }
 
 
-export const CMU_DIRECTORY = "https://www.cmu.edu/directory-contact";
-
-/**
- * Where to look the Andrew ID up. With {ANDREW_ID} in DIRECTORY_LOOKUP_URL, a direct link;
- * otherwise the search page as-is (the reviewer pastes the ID). Blank = the CMU directory search.
- */
-export function directoryLink(template: string | undefined, andrewId: string | null): DirectoryLink {
-  const url = template || CMU_DIRECTORY;
-  if (andrewId && url.includes("{ANDREW_ID}")) return { url: url.replaceAll("{ANDREW_ID}", encodeURIComponent(andrewId)), mode: "template" };
-  return { url: url.replaceAll("{ANDREW_ID}", ""), mode: "page" };
-}
-
 export function createApp(deps: WebDeps): Hono<Env> {
   const { repo, bot, wa, settings, config, logger } = deps;
   const limiter = deps.limiter ?? new LoginLimiter();
   const app = new Hono<Env>();
   const ctx = (c: Context<Env>): PageContext => {
     const role = c.get("role");
-    if (!role) return { tz: config.TZ };
+    if (!role) return { tz: config.TZ, path: c.req.path };
     const counts = repo.countByState();
     const halted = [deps.protection?.pauseLabel(), settings.receivingOff() ? "replies off" : undefined].filter((x): x is string => !!x);
-    return { tz: config.TZ, role, linkState: wa.linkStatus().state, halted, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
+    return { tz: config.TZ, path: c.req.path, role, linkState: wa.linkStatus().state, halted, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
   };
   const perms = (): Permissions => ({ agentMayReject: repo.getMeta("agent_may_reject") === "1" });
 
@@ -340,7 +329,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     });
     const blacklisted = repo.findBlacklisted({ phone: application.phone, andrewId: application.andrewId, groupJid: application.groupJid });
     if (blacklisted) {
-      warnings.unshift(`On the blacklist: ${blacklisted.reason ?? "no reason given"} (their ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}).`);
+      warnings.unshift(`On the blacklist: ${blacklisted.reason ?? "no reason given"} (their ${blacklisted.kind === "phone" ? "phone number" : "ID"}).`);
     }
     return c.html(
       applicationPage(
@@ -355,7 +344,6 @@ export function createApp(deps: WebDeps): Hono<Env> {
           // While an approve or reject waits in the WhatsApp queue, nothing else can be decided.
           queuedOp: queuedOpInfo(id),
           actions: repo.pendingGroupOpFor(id) ? [] : availableActions(application.state, c.get("role"), perms()),
-          directory: directoryLink(config.DIRECTORY_LOOKUP_URL, application.andrewId),
           warnings,
           canMessage: c.get("role") === "user",
           ending: isOpen(application.state) ? undefined : howItEnded(application, repo.endingActions([id]).get(id) ?? [], settings.timing().replyDeadlineHours),
@@ -459,7 +447,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       const raw = str(body[`f_${f.id}`], 200);
       const next = raw === "" ? undefined : normalizeEditedAnswer(f.type, raw, year);
       if (raw !== "" && next === undefined) {
-        return showApplication(c, id, { error: `"${f.label}" doesn't look right${f.type === "andrew_id" ? " (an Andrew ID is letters and digits, starting with a letter)" : f.type === "year" ? " (use a 4-digit year)" : ""}. Nothing was saved.` }, 400);
+        return showApplication(c, id, { error: `"${f.label}" doesn't look right${f.type === "andrew_id" ? " (an ID is letters and digits, starting with a letter)" : f.type === "year" ? " (use a 4-digit year)" : ""}. Nothing was saved.` }, 400);
       }
       const old = answers[f.id];
       if (String(old ?? "") === String(next ?? "")) continue;
@@ -547,6 +535,35 @@ export function createApp(deps: WebDeps): Hono<Env> {
     return c.redirect(`/applications/${id}?done=note`, 303);
   });
 
+  // ── Summary: numbers per group (counts only) ──────────────────────────────
+
+  app.get("/summary", async (c) => {
+    const period: Period = isPeriod(c.req.query("period")) ? (c.req.query("period") as Period) : "all";
+    const since = periodStart(period, repo.now());
+    const apps = repo.listApplications(undefined, -1).filter((a) => !since || a.requestedAt >= since);
+    const closed = apps.filter((a) => !isOpen(a.state)).map((a) => a.id);
+    const actions = repo.endingActions(closed);
+    const deadline = settings.timing().replyDeadlineHours;
+    const { total, groups } = summarize(apps.map((a) => ({ app: a, ending: isOpen(a.state) ? undefined : howItEnded(a, actions.get(a.id) ?? [], deadline) })));
+    // Names: as set up in Settings, else as WhatsApp calls the group (if connected), else a short ID.
+    const known = groupCache?.groups ?? [];
+    const labels = groupLabels(groups.map((g) => ({ jid: g.jid, name: settings.groups.get(g.jid)?.name ?? known.find((k) => k.jid === g.jid)?.name })));
+    const entries = repo.listBlacklist();
+    const lastHitAt = entries.map((e) => e.lastHitAt ?? "").sort().at(-1) || null;
+    return c.html(
+      summaryPage(ctx(c), {
+        period,
+        total,
+        groups: groups.map((g) => ({ ...g, label: labels.get(g.jid) ?? g.jid, screened: settings.groups.isEnabled(g.jid) })),
+        blacklist: {
+          entries: entries.length,
+          hits: entries.reduce((n, e) => n + (e.hits ?? 0), 0),
+          lastHitAt,
+        },
+      }),
+    );
+  });
+
   // ── Blacklist ──────────────────────────────────────────────────────────────
 
   const blacklistGroups = () => settings.groups.list().map((g) => ({ jid: g.jid, name: g.name }));
@@ -563,10 +580,10 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const groupJid = str(body.group, 100) || null;
     if (groupJid && !settings.groups.get(groupJid)) return c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), groups: blacklistGroups(), error: "Choose a group from the list." }), 400);
     const fail = (error: string) => c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), groups: blacklistGroups(), error }), 400);
-    if (!isBlacklistKind(kind)) return fail("Choose a kind: phone number or Andrew ID.");
+    if (!isBlacklistKind(kind)) return fail("Choose a kind: phone number or ID.");
     const value = normalizeBlacklistValue(kind, str(body.value, 100));
     if (!value) {
-      return fail(kind === "phone" ? "That is not a valid phone number. Use digits with the country code, e.g. 97412345678." : "That is not a valid Andrew ID.");
+      return fail(kind === "phone" ? "That is not a valid phone number. Use digits with the country code, e.g. 97412345678." : "That is not a valid ID.");
     }
     if (!repo.addBlacklist(kind, value, reason, groupJid)) return fail(`${value} is already on the blacklist.`);
     repo.addEvent(null, "user", "blacklist_add", `${kind} ${value}${reason ? `: ${reason}` : ""}`);
@@ -1186,7 +1203,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         d.repo.addEvent(id, actor, "blacklist_add", `phone ${application.phone}`);
       }
       if (application.andrewId && d.repo.addBlacklist("andrew_id", application.andrewId, reason)) {
-        d.repo.addEvent(id, actor, "blacklist_add", "Their Andrew ID was added to the blacklist");
+        d.repo.addEvent(id, actor, "blacklist_add", "Their ID was added to the blacklist");
       }
     }
     if (result.ok) return { ok: true, queued: result.queued };

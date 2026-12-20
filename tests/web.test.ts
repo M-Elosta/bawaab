@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CMU_DIRECTORY, directoryLink, isSameOrigin } from "../src/web/server.ts";
+import { isSameOrigin } from "../src/web/server.ts";
 import { GROUP, setup } from "./helpers.ts";
 
 const LID = "111111111111111@lid";
@@ -63,7 +63,7 @@ describe("pages", () => {
   });
 
   it("application page: facts, checks, then applicant text only between this page's markers", async () => {
-    const { app, id } = await withApplication(undefined, { DIRECTORY_LOOKUP_URL: "https://directory.example.edu/search?q={ANDREW_ID}" });
+    const { app, id } = await withApplication();
     const body = await (await app.request(`/applications/${id}`)).text();
     const code = /Applicant text only ever appears between two ⟦([A-Z0-9]{10})⟧ markers/.exec(body)?.[1];
     expect(code).toBeDefined();
@@ -91,7 +91,7 @@ describe("pages", () => {
     expect(body).not.toContain("Reject and blacklist</button>");
     expect(body).toContain(">Needs a human</button>");
     expect(body).toContain(">Message applicant</button>");
-    expect(body).toContain('href="https://directory.example.edu/search?q=aali"');
+    expect(body).not.toContain("directory");
     expect(body).toContain('<details>\n<summary>History');
   });
 
@@ -176,7 +176,7 @@ describe("actions", () => {
     expect(t.repo.getApplication(id)).toMatchObject({ state: "NEEDS_HUMAN", humanReason: "Not found in directory." });
     expect(t.wa.updates).toHaveLength(0);
     const list = await (await t.web("user").request("/?tab=human")).text();
-    expect(list).toContain('<td dir="auto">Not found in directory.</td>');
+    expect(list).toContain('<td dir="auto" data-label="Reason">Not found in directory.</td>');
   });
 
   it("the server refuses reject for the AI agent, even if it posts directly", async () => {
@@ -322,15 +322,6 @@ describe("blacklist for the AI agent", () => {
   });
 });
 
-describe("directoryLink", () => {
-  it("links straight to the ID with {ANDREW_ID}, otherwise to the search page as-is", () => {
-    expect(directoryLink("https://d.example/?q={ANDREW_ID}", "aali")).toEqual({ url: "https://d.example/?q=aali", mode: "template" });
-    expect(directoryLink(undefined, "aali")).toEqual({ url: CMU_DIRECTORY, mode: "page" });
-    expect(directoryLink("https://www.cmu.edu/directory-contact", "aali")).toEqual({ url: "https://www.cmu.edu/directory-contact", mode: "page" });
-    expect(CMU_DIRECTORY).toBe("https://www.cmu.edu/directory-contact");
-  });
-});
-
 describe("review page checks", () => {
   it("warns about a reused Andrew ID, a phone that applied before, and a near blacklist match", async () => {
     const { t, id } = await withApplication();
@@ -338,9 +329,9 @@ describe("review page checks", () => {
     t.repo.updateApplication(other.id, { andrewId: "aali" });
     t.repo.addBlacklist("andrew_id", "aalli", "spam");
     const body = await (await t.web().request(`/applications/${id}`)).text();
-    expect(body).toContain(`The same Andrew ID was used by another applicant: Applicant #${other.id} (rejected).`);
+    expect(body).toContain(`The same ID was used by another applicant: Applicant #${other.id} (rejected).`);
     expect(body).toContain(`This phone number applied before: Applicant #${other.id} (rejected).`);
-    expect(body).toContain("The Andrew ID is very close to a blacklisted one.");
+    expect(body).toContain("The ID is very close to a blacklisted one.");
   });
 });
 

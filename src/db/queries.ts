@@ -389,7 +389,7 @@ export class Repo {
     return (this.db.prepare(`SELECT * FROM applications WHERE state IN (${OPEN_LIST}) ORDER BY id`).all() as Row[]).map(toApplication);
   }
 
-  /** Other applications (any state) with this Andrew ID. */
+  /** Other applications (any state) with this ID. */
   othersWithAndrewId(andrewId: string, excludeId: number): { id: number; state: State }[] {
     return this.db.prepare("SELECT id, state FROM applications WHERE andrew_id = ? AND id != ? ORDER BY id").all(andrewId, excludeId) as { id: number; state: State }[];
   }
@@ -401,7 +401,7 @@ export class Repo {
 
   /**
    * Applications in these states, optionally in one group, optionally matching a
-   * search on the name, Andrew ID or phone. Newest first.
+   * search on the name, ID or phone. Newest first.
    */
   searchApplications(opts: { states: readonly State[]; groupJid?: string | undefined; q?: string | undefined; limit?: number }): Application[] {
     const where = [`state IN (${opts.states.map(() => "?").join(",")})`];
@@ -495,7 +495,7 @@ export class Repo {
 
   /**
    * Retention: for closed applications (rejected, expired, cancelled) decided before the cutoff,
-   * remove everything personal: name, Andrew ID, year, answers, raw reply, phone, WhatsApp ID,
+   * remove everything personal: name, ID, year, answers, raw reply, phone, WhatsApp ID,
    * note, the conversation, field edits, the free-text details of their events, the
    * recipient and text of their outbox messages (one still waiting is cancelled: it's
    * too late to send), and the WhatsApp ID, notes and message of their approvals and
@@ -527,7 +527,9 @@ export class Repo {
            phone = NULL, requester_jid = ?, note = NULL, human_reason = NULL,
            answers = NULL, answer_sources = NULL WHERE id = ?`,
       );
-      const wipeEvents = this.db.prepare("UPDATE events SET detail = NULL WHERE application_id = ?");
+      // The bot's own "Blacklisted ..." note on arrival holds no personal data and says how it
+      // ended (for the Summary counts), so it stays.
+      const wipeEvents = this.db.prepare("UPDATE events SET detail = NULL WHERE application_id = ? AND NOT (action = 'requested' AND detail LIKE 'Blacklisted%')");
       const wipeMessages = this.db.prepare("DELETE FROM messages WHERE application_id = ?");
       const wipeEdits = this.db.prepare("DELETE FROM field_edits WHERE application_id = ?");
       for (const id of ids) {

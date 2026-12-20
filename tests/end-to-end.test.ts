@@ -50,7 +50,7 @@ describe("end to end", () => {
     await t.bot.handleText({ fromJid: LID, text: "wa alaikum assalam, yes" });
     await t.flush();
     expect(t.wa.sent).toHaveLength(2);
-    expect(t.wa.sent[1]!.text).toContain("Andrew ID");
+    expect(t.wa.sent[1]!.text).toContain("ID (the part of your email before the @)");
     expect(t.repo.getApplication(id)?.introSentAt).toBeTruthy();
 
     // They fill it in: after the quiet period, Needs review and "received".
