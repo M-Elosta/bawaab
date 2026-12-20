@@ -56,6 +56,8 @@ const ASKS = ["opener", "form", "intro", "reminder", "reask"] as const;
 
 /** A reject while WhatsApp isn't connected is tried again after this long (and every 15 s after). */
 const RETRY_OFFLINE_MS = 60_000;
+/** At most this many of one applicant's messages are kept (each is capped in length too). */
+export const MAX_STORED_MESSAGES = 200;
 
 /** Meta keys for the group-operation limits. */
 export const GROUP_OP_TIMES_KEY = "group_op_times";
@@ -100,6 +102,8 @@ export class Bot {
    * actions back as events; while an action is in flight we ignore those echoes.
    */
   private readonly inFlight = new Set<number>();
+  /** setReceiving(true) is handling the kept messages and requests. */
+  private draining = false;
 
   private readonly random: () => number;
 
@@ -250,7 +254,7 @@ export class Bot {
           });
           repo.addEvent(app.id, "bot", "also_received_queued", `Also has Applicant #${sibling.id} open; their reply counts for both`);
           if (sibling.state !== "WAITING_REPLY") {
-            this.settleFromConversation(app, `Already replied for Applicant #${sibling.id}`, sibling.repliedAt);
+            await this.settleFromConversation(app, `Already replied for Applicant #${sibling.id}`, sibling.repliedAt);
           } else if (sibling.quietUntil) {
             repo.updateApplication(app.id, { quietUntil: sibling.quietUntil, repliedAt: sibling.repliedAt });
           } else {
@@ -262,7 +266,7 @@ export class Bot {
           repo.addEvent(app.id, "bot", "waits_with_sibling", `Applicant #${sibling.id}`);
         }
       }
-      logger.info({ applicationId: app.id, requester: app.requesterJid, hasPhone: !!phone, alsoHas: sibling?.id ?? null }, "new application");
+      logger.info({ applicationId: app.id, hasPhone: !!phone, alsoHas: sibling?.id ?? null }, "new application");
       return;
     }
 
@@ -396,15 +400,15 @@ export class Bot {
       logger.debug("same message delivered again: ignored");
       return;
     }
-    // Replies switched off: keep it (not even marked as read) for when they're switched back on.
-    if (settings.receivingOff?.()) {
-      repo.holdIncoming("text", JSON.stringify({ ...msg, text: storableMessage(msg.text) }));
-      return;
-    }
-
     const phone = phoneFromPnJid(msg.altJid) ?? phoneFromPnJid(msg.fromJid);
     // One private chat, so a message counts for all of this person's open applications.
     const apps = repo.findOpenApplications([msg.fromJid, msg.altJid], phone);
+    // Replies switched off: keep it (not even marked as read) for when they're switched back on.
+    // Only applicants' text is ever stored: for anyone else, keep that they wrote, not what.
+    if (settings.receivingOff?.()) {
+      repo.holdIncoming("text", JSON.stringify({ ...msg, text: apps.length > 0 ? storableMessage(msg.text) : "" }));
+      return;
+    }
     if (apps.length === 0) return this.nudgeIfNew(msg, phone);
     this.scheduleRead(msg);
     const stored = storableMessage(msg.text);
@@ -412,8 +416,11 @@ export class Bot {
 
     for (const app of apps) {
       if (!app.phone && phone) repo.updateApplication(app.id, { phone });
-      repo.addMessage(app.id, "in", stored);
-      repo.addEvent(app.id, "bot", "reply_received", null);
+      // Each message is capped in length; the number kept per applicant is capped too.
+      if (repo.countMessages(app.id, "in") < MAX_STORED_MESSAGES) {
+        repo.addMessage(app.id, "in", stored);
+        repo.addEvent(app.id, "bot", "reply_received", null);
+      }
 
       if (app.state === "WAITING_REPLY") {
         const replied = app.repliedAt ? {} : { repliedAt: repo.now().toISOString() };
@@ -581,20 +588,27 @@ export class Bot {
     const changed = settings.setReceiving?.(on) ?? false;
     if (!on && changed) logger.warn("replies turned off from the dashboard: incoming messages and requests are kept");
     if (!on) return { changed, handled: 0 };
+    // Two quick presses must not handle the same kept messages twice.
+    if (this.draining) return { changed, handled: 0 };
+    this.draining = true;
     let handled = 0;
-    for (const held of repo.listHeldIncoming()) {
-      try {
-        if (held.kind === "text") await this.handleText(JSON.parse(held.payload) as IncomingText, true);
-        else {
-          const { event, source } = JSON.parse(held.payload) as { event: JoinRequestEvent; source: string };
-          await this.handleJoinRequest(event, source);
+    try {
+      for (const held of repo.listHeldIncoming()) {
+        try {
+          if (held.kind === "text") await this.handleText(JSON.parse(held.payload) as IncomingText, true);
+          else {
+            const { event, source } = JSON.parse(held.payload) as { event: JoinRequestEvent; source: string };
+            await this.handleJoinRequest(event, source);
+          }
+          handled++;
+        } catch (err) {
+          logger.error({ err, heldId: held.id }, "could not handle a held message or request");
+        } finally {
+          repo.deleteHeldIncoming(held.id);
         }
-        handled++;
-      } catch (err) {
-        logger.error({ err, heldId: held.id }, "could not handle a held message or request");
-      } finally {
-        repo.deleteHeldIncoming(held.id);
       }
+    } finally {
+      this.draining = false;
     }
     if (changed) logger.info({ handled }, "replies turned back on from the dashboard");
     return { changed, handled };
@@ -888,6 +902,22 @@ export class Bot {
       return "dropped";
     }
     if (this.inFlight.has(app.id)) return "waiting";
+    // Blacklisted after the approval was decided (by you, or by a message that filled in a
+    // blacklisted Andrew ID): don't let them in. Reject instead, after its own random wait.
+    if (op.action === "approve") {
+      const blacklisted = repo.findBlacklisted({ phone: app.phone, andrewId: app.andrewId, groupJid: app.groupJid });
+      if (blacklisted) {
+        repo.finishGroupOp(op.id, "dropped");
+        repo.addEvent(app.id, "bot", "group_op_dropped", "approve: they are on the blacklist now");
+        const result = await this.decide(app.id, "reject", "REJECTED", {
+          actor: "bot",
+          action: "blacklisted",
+          detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}. The approval was cancelled; rejected without a message.`,
+        });
+        if (result.ok) repo.recordBlacklistHit(blacklisted.id);
+        return "dropped";
+      }
+    }
     await this.runGroupOp(op, op.id);
     return "ran";
   }

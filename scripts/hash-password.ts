@@ -18,20 +18,24 @@ async function readHidden(prompt: string): Promise<string> {
   stdin.setEncoding("utf8");
   return new Promise((resolve) => {
     let value = "";
-    const onData = (ch: string) => {
-      if (ch === "\r" || ch === "\n") {
-        stdin.setRawMode(false);
-        stdin.pause();
-        stdin.off("data", onData);
-        process.stdout.write("\n");
-        resolve(value);
-      } else if (ch === "\u0003") {
-        process.stdout.write("\n");
-        process.exit(130); // Ctrl+C
-      } else if (ch === "\u007f" || ch === "\b") {
-        value = value.slice(0, -1);
-      } else {
-        value += ch;
+    // A paste arrives as one chunk ("secret\r"), so look at it one character at a time.
+    const onData = (chunk: string) => {
+      for (const ch of chunk) {
+        if (ch === "\r" || ch === "\n") {
+          stdin.setRawMode(false);
+          stdin.pause();
+          stdin.off("data", onData);
+          process.stdout.write("\n");
+          resolve(value);
+          return;
+        } else if (ch === "\u0003") {
+          process.stdout.write("\n");
+          process.exit(130); // Ctrl+C
+        } else if (ch === "\u007f" || ch === "\b") {
+          value = Array.from(value).slice(0, -1).join("");
+        } else {
+          value += ch;
+        }
       }
     };
     stdin.on("data", onData);
