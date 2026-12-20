@@ -21,7 +21,7 @@ export const FIELD_TYPE_HELP: Record<FieldType, string> = {
   name: "Name: their name, 2 to 200 characters. Shown to reviewers and used for search.",
   text: "Text: accepts anything, 2 to 200 characters.",
   andrew_id:
-    "ID: a username-style ID (a student ID, member ID or the part of an email before the @): letters and digits, starting with a letter. An email address is cut to the part before the @. Long numbers are refused, so private ID numbers aren't stored. Powers the directory link, the duplicate warning and the blacklist.",
+    "ID: a username-style ID (a student ID, member ID or the part of an email before the @): letters and digits, starting with a letter. An email address is cut to the part before the @. Long numbers are refused, so private ID numbers aren't stored. Used for the duplicate warning, the blacklist and the copy box on the applicant page.",
   year: "Graduation year: reads 2028, 28 or ٢٠٢٨, and rejects impossible years (only this year up to 6 years ahead).",
 };
 

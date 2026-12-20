@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { directoryLink, isSameOrigin } from "../src/web/server.ts";
+import { isSameOrigin } from "../src/web/server.ts";
 import { GROUP, setup } from "./helpers.ts";
 
 const LID = "111111111111111@lid";
@@ -63,7 +63,7 @@ describe("pages", () => {
   });
 
   it("application page: facts, checks, then applicant text only between this page's markers", async () => {
-    const { app, id } = await withApplication(undefined, { DIRECTORY_LOOKUP_URL: "https://directory.example.edu/search?q={ANDREW_ID}" });
+    const { app, id } = await withApplication();
     const body = await (await app.request(`/applications/${id}`)).text();
     const code = /Applicant text only ever appears between two ⟦([A-Z0-9]{10})⟧ markers/.exec(body)?.[1];
     expect(code).toBeDefined();
@@ -91,7 +91,7 @@ describe("pages", () => {
     expect(body).not.toContain("Reject and blacklist</button>");
     expect(body).toContain(">Needs a human</button>");
     expect(body).toContain(">Message applicant</button>");
-    expect(body).toContain('href="https://directory.example.edu/search?q=aali"');
+    expect(body).not.toContain("directory");
     expect(body).toContain('<details>\n<summary>History');
   });
 
@@ -319,14 +319,6 @@ describe("blacklist for the AI agent", () => {
     expect((await post("/blacklist", { kind: "phone", value: "97466667777" })).status).toBe(403);
     expect((await post(`/blacklist/${t.repo.listBlacklist()[0]!.id}/remove`, {})).status).toBe(403);
     expect(t.repo.listBlacklist()).toHaveLength(1);
-  });
-});
-
-describe("directoryLink", () => {
-  it("links straight to the ID with {ANDREW_ID}, otherwise to the search page as-is; none when not set", () => {
-    expect(directoryLink("https://d.example/?q={ANDREW_ID}", "aali")).toEqual({ url: "https://d.example/?q=aali", mode: "template" });
-    expect(directoryLink(undefined, "aali")).toBeUndefined();
-    expect(directoryLink("https://www.cmu.edu/directory-contact", "aali")).toEqual({ url: "https://www.cmu.edu/directory-contact", mode: "page" });
   });
 });
 

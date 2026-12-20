@@ -166,7 +166,7 @@ describe("blacklist visibility", () => {
 });
 
 describe("groups without an Andrew ID field", () => {
-  it("hide the 'No Andrew ID / open the CMU directory' text", async () => {
+  it("hide the 'No ID was found' text", async () => {
     const t = setup();
     t.settings.groups.save(GROUP, { form: [{ id: "name", label: "Name", type: "name" }], texts: { ...DEFAULT_TEXTS } });
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
@@ -174,7 +174,6 @@ describe("groups without an Andrew ID field", () => {
     const id = t.repo.listApplications()[0]!.id;
     const body = await (await t.web().request(`/applications/${id}`)).text();
     expect(body).not.toContain("No ID was found");
-    expect(body).not.toContain("Open the directory");
     // With the default form (it has an Andrew ID field) the text is there.
     const other = setup();
     await other.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });

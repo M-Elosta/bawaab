@@ -501,11 +501,6 @@ function endingCell(ending: Ending | undefined, app: Application): Html {
 
 // ── One application ──────────────────────────────────────────────────────────
 
-export interface DirectoryLink {
-  url: string;
-  /** "template": the URL already contains the ID. "page": a search page to paste it into. */
-  mode: "template" | "page";
-}
 
 export function applicationPage(
   ctx: PageContext,
@@ -519,8 +514,6 @@ export function applicationPage(
     actions: DashboardAction[];
     /** An approve or reject waiting in the WhatsApp queue, and about when it runs (ISO). */
     queuedOp?: { action: "approve" | "reject"; at: string } | undefined;
-    /** Where to look the ID up (DIRECTORY_LOOKUP_URL). Undefined when none is set. */
-    directory: DirectoryLink | undefined;
     warnings: string[];
     canMessage: boolean;
     /** How a closed application ended (who decided and why). Not set while it's open. */
@@ -573,19 +566,10 @@ ${message(data.notice, data.error)}
 ${data.warnings.length ? data.warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`) : html`<p class="notice">No warnings.</p>`}
 ${
   app.andrewId
-    ? html`${
-        !data.directory
-          ? ""
-          : data.directory.mode === "template"
-          ? html`<p><a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">Look up their ID in the directory</a></p>`
-          : html`<p><a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">Open the directory</a>, then search for the ID below.</p>`
-      }
-<label for="copy-id">ID to copy (select it, then copy)</label>
+    ? html`<label for="copy-id">ID to copy (select it, then copy)</label>
 <div class="ut"><span class="mk">⟦${ctx.marker ?? ""}⟧ start</span> <input id="copy-id" readonly value="${stripMarkers(app.andrewId)}" dir="auto"> <span class="mk">⟦${ctx.marker ?? ""}⟧ end</span></div>`
     : data.fields.some((f) => f.type === "andrew_id")
-      ? html`<p>No ID was found in their messages. Read the conversation below${
-          data.directory ? html`, or <a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">open the directory</a>` : ""
-        }.</p>`
+      ? html`<p>No ID was found in their messages. Read the conversation below.</p>`
       : ""
 }
 </section>

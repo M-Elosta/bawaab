@@ -79,7 +79,6 @@ import {
   messageConfirmPage,
   newMarkerCode,
   TABS,
-  type DirectoryLink,
   type Tab,
   blacklistConfirmRemovePage,
   blacklistPage,
@@ -99,7 +98,7 @@ export interface WebDeps {
   settings: Settings;
   config: Pick<
     Config,
-    "TZ" | "DIRECTORY_LOOKUP_URL" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY" | "USER_PASSWORD_HASH" | "AGENT_PASSWORD_HASH"
+    "TZ" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY" | "USER_PASSWORD_HASH" | "AGENT_PASSWORD_HASH"
   >;
   logger: Logger;
   /** Wrong-password slowdown. Tests pass their own. */
@@ -150,18 +149,6 @@ function str(value: unknown, max = 2000): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
-
-/**
- * Where to look the ID up (DIRECTORY_LOOKUP_URL, for example a university or company
- * directory). With {ANDREW_ID} in it, a direct link; otherwise the search page as-is (the
- * reviewer pastes the ID). Not set: no directory link.
- */
-export function directoryLink(template: string | undefined, andrewId: string | null): DirectoryLink | undefined {
-  if (!template) return undefined;
-  const url = template;
-  if (andrewId && url.includes("{ANDREW_ID}")) return { url: url.replaceAll("{ANDREW_ID}", encodeURIComponent(andrewId)), mode: "template" };
-  return { url: url.replaceAll("{ANDREW_ID}", ""), mode: "page" };
-}
 
 export function createApp(deps: WebDeps): Hono<Env> {
   const { repo, bot, wa, settings, config, logger } = deps;
@@ -357,7 +344,6 @@ export function createApp(deps: WebDeps): Hono<Env> {
           // While an approve or reject waits in the WhatsApp queue, nothing else can be decided.
           queuedOp: queuedOpInfo(id),
           actions: repo.pendingGroupOpFor(id) ? [] : availableActions(application.state, c.get("role"), perms()),
-          directory: directoryLink(config.DIRECTORY_LOOKUP_URL, application.andrewId),
           warnings,
           canMessage: c.get("role") === "user",
           ending: isOpen(application.state) ? undefined : howItEnded(application, repo.endingActions([id]).get(id) ?? [], settings.timing().replyDeadlineHours),
