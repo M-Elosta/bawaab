@@ -34,7 +34,8 @@ const CSS = `
 body { font-family: system-ui, sans-serif; margin: 0; color: #1a1a1a; background: #fafafa; line-height: 1.45; }
 header { background: #0d3b2e; color: #fff; padding: .5rem 1rem; display: flex; gap: .4rem 1.2rem; align-items: center; flex-wrap: wrap; }
 header a { color: #fff; }
-header .brand { font-weight: bold; }
+header .brand { font-weight: bold; display: inline-flex; align-items: center; gap: .4rem; }
+header .brand img { border-radius: .3rem; }
 header .right { margin-left: auto; display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
 header form { margin: 0; }
 header form button { background: none; border: 1px solid #fff8; color: #fff; padding: .15rem .5rem; margin: 0; font-size: .9rem; border-radius: .3rem; cursor: pointer; }
@@ -119,13 +120,21 @@ export function layout(title: string, ctx: PageContext, body: Html, opts: { refr
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d3b2e">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Bawwab">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 ${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshSeconds}">` : ""}
 <title>${pageTitle(title, ctx.waiting)}</title>
 <style>${raw(CSS)}</style>
 </head>
 <body>
 <header>
-  <span class="brand">Bawwab</span>
+  <span class="brand"><img src="/icons/icon.svg" alt="" width="24" height="24"> Bawwab</span>
   ${
     ctx.role
       ? html`<a href="/">Applications</a>${ctx.waiting ? html` <span class="badge" aria-label="${ctx.waiting} waiting for a decision">${ctx.waiting}</span>` : ""}

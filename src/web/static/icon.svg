@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#145a45"/>
+      <stop offset="1" stop-color="#0a2f25"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3c4"/>
+      <stop offset="1" stop-color="#f2b84b"/>
+    </linearGradient>
+    <linearGradient id="spill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f2b84b" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#f2b84b" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="opening">
+      <path d="M170 418V238A138 138 0 0 1 256 134A138 138 0 0 1 342 238V418Z"/>
+    </clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g>
+    <path d="M170 430L246 430L280 476L136 476Z" fill="url(#spill)"/>
+    <path d="M144 418V230A162 162 0 0 1 256 102A162 162 0 0 1 368 230V418Z" fill="#e9b949"/>
+    <path d="M170 418V238A138 138 0 0 1 256 134A138 138 0 0 1 342 238V418Z" fill="url(#light)"/>
+    <g clip-path="url(#opening)">
+      <rect x="246" y="120" width="110" height="300" fill="#0d3b2e"/>
+      <rect x="246" y="120" width="9" height="300" fill="#1f6f56"/>
+      <circle cx="270" cy="296" r="8" fill="#e9b949"/>
+    </g>
+    <rect x="124" y="414" width="264" height="16" rx="8" fill="#e9b949"/>
+  </g>
+</svg>

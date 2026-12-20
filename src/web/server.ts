@@ -48,6 +48,7 @@ import { normalizeEditedAnswer, primaryValues, validateFormFields } from "../cor
 import { advancedTimingChanged, validateTiming } from "../core/timing.ts";
 import { formatDeadline, joinText, parseOpeners, parseStoredTexts, validateTexts } from "../core/texts.ts";
 import { cannotSwitchOn, filterGroups, groupLabels } from "../core/grouplist.ts";
+import { isStaticPath, STATIC_FILES } from "./static.ts";
 import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
@@ -187,18 +188,29 @@ export function createApp(deps: WebDeps): Hono<Env> {
     }
     await next();
     // Defense in depth: even if something slipped through escaping, no script may run.
-    c.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    // Still no scripts at all. Images and the manifest only from this site (the logo, for the phone app).
+    c.header(
+      "Content-Security-Policy",
+      "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    );
     c.header("X-Content-Type-Options", "nosniff");
     c.header("X-Frame-Options", "DENY");
     c.header("Referrer-Policy", "no-referrer");
-    c.header("Cache-Control", "no-store");
+    // Pages hold personal data: never cached. The logo and manifest may be (they hold nothing private).
+    c.header("Cache-Control", isStaticPath(c.req.path) && c.res.status === 200 ? "public, max-age=86400" : "no-store");
   });
+
+  // ── Phone app: manifest and logo (no sign-in needed, nothing private) ──────
+
+  for (const [path, file] of STATIC_FILES) {
+    app.get(path, (c) => c.body(file.body, 200, { "Content-Type": file.type }));
+  }
 
   // ── Login ──────────────────────────────────────────────────────────────────
 
   // Every page except /login needs a session. The role comes from the session.
   app.use("*", async (c, next) => {
-    if (c.req.path === "/login") return next();
+    if (c.req.path === "/login" || isStaticPath(c.req.path)) return next();
     const token = getCookie(c, SESSION_COOKIE);
     const role = token ? repo.findSession(hashToken(token)) : undefined;
     if (!role) {

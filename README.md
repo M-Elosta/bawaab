@@ -263,6 +263,13 @@ The second command prints your dashboard address, like `https://your-server.your
 
 **Check the lock:** from a phone on the same Wi-Fi with Tailscale off, open `http://<server-LAN-IP>:8080`. It must not load.
 
+**On your phone as an app (optional):** the dashboard can sit on your home screen with its own icon and open full screen, like an app. Your phone needs the Tailscale app, signed in to the same tailnet, because the dashboard is only reachable over Tailscale (and installing needs the HTTPS address that `tailscale serve` gives you). Open your `DASHBOARD_URL` on the phone, then:
+
+- **Android (Chrome, or Vanadium on GrapheneOS):** menu (⋮) > **Add to Home screen** > **Install** (or **Add**).
+- **iPhone (Safari):** Share > **Add to Home Screen** > **Add**.
+
+Sign in once inside the app (on iPhone it keeps its own sign-in, separate from Safari). Sessions last 7 days, then it asks again. There is no offline mode on purpose: pages with applicants' details are never stored on the phone.
+
 ### 6. Link the bot's WhatsApp
 
 Sign in with the user password. Go to **Status > Manage the WhatsApp link**. On the bot's phone, open **WhatsApp > Settings > Linked devices > Link a device** and scan the QR code on the page. The page refreshes itself and shows "Connected" once it worked. If the dashboard is open on the same phone that has to scan, use **Link with a phone number instead** (with the Baileys version Bawwab uses this may not work; the QR always does). The QR also appears in the logs.
