@@ -186,9 +186,9 @@ describe("Name field type", () => {
     const t = setup();
     const body = await (await t.web().request(`/settings/groups/${encodeURIComponent(GROUP)}`)).text();
     expect(body).toContain("Text: accepts anything");
-    expect(body).toContain("Andrew ID: letters and digits only");
-    expect(body).toContain("strips @andrew.cmu.edu".replace("strips", "Strips"));
-    expect(body).toContain("rejects student ID numbers");
+    expect(body).toContain("ID: a username-style ID");
+    expect(body).toContain("An email address is cut to the part before the @.");
+    expect(body).toContain("Long numbers are refused");
     expect(body).toContain("reads 2028, 28 or ٢٠٢٨");
     expect(body).toContain('<option value="name" selected>Name</option>');
   });

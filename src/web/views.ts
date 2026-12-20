@@ -75,6 +75,7 @@ details.menu .panel form { margin: 0 .7rem .3rem; }
 .stat { border: 1px solid var(--line); border-radius: .5rem; padding: .55rem .7rem; background: #fafcfb; }
 .stat .num { display: block; font-size: 1.6rem; font-weight: bold; line-height: 1.2; }
 .stat .what { display: block; font-size: .85rem; color: var(--muted); }
+.stat .what .extra { white-space: nowrap; }
 .stat.good .num { color: #1f6a2a; }
 .stat.bad .num { color: #9b1c2a; }
 .stat.open .num { color: #0b4f8a; }
@@ -82,7 +83,7 @@ ul.facts { margin: .2rem 0 0; padding-inline-start: 1.1rem; }
 ul.facts li { margin: .2rem 0; }
 
 .badge { display: inline-block; min-width: 1.4em; padding: 0 .4em; border-radius: 1em; background: #d32f2f; color: #fff; font-size: .8rem; font-weight: bold; text-align: center; }
-.bot { display: inline-block; padding: .1rem .55rem; border-radius: 1em; font-size: .85rem; font-weight: bold; }
+.bot { display: inline-block; padding: .1rem .55rem; border-radius: 1em; font-size: .85rem; font-weight: bold; white-space: nowrap; }
 .bot.ok { background: #2e7d32; color: #fff; }
 .bot.warn { background: #f9a825; color: #1a1a1a; }
 .bot.down { background: #d32f2f; color: #fff; }
@@ -180,10 +181,21 @@ details summary { cursor: pointer; font-weight: bold; margin: 1rem 0 .5rem; }
 
 /* Phones */
 @media (max-width: 40rem) {
-  header { padding: .5rem .7rem; flex-wrap: nowrap; }
+  /* The bar stays at the top while you scroll, so the menu is always one tap away (top right). */
+  header { padding: .45rem .7rem; flex-wrap: nowrap; position: sticky; top: 0; z-index: 20; justify-content: space-between; }
   header .wide { display: none !important; }
-  details.menu { display: inline-block; }
-  header .right { margin-left: auto; }
+  header .right { margin-left: auto; margin-right: .6rem; }
+  header .right > * { margin-left: 0; }
+  details.menu { display: block; }
+  details.menu summary { min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: .2rem; }
+  details.menu .panel { position: fixed; top: 3.6rem; right: .6rem; left: auto; width: min(18rem, calc(100vw - 1.2rem)); }
+  details.menu .panel nav a { min-height: 48px; display: flex; align-items: center; font-size: 1.05rem; }
+  details.menu .panel form button { min-height: 44px; }
+  /* Big enough to tap, and 16px text in boxes so phones don't zoom in. */
+  nav.tabs a { min-height: 44px; display: inline-flex; align-items: center; }
+  input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px; min-height: 44px; }
+  input[type=checkbox], input[type=radio] { width: 1.3rem; height: 1.3rem; }
+  form button { min-height: 48px; }
   main { padding: .7rem; }
   h1 { font-size: 1.35rem; }
   .card { padding: .8rem; }
@@ -258,15 +270,15 @@ ${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshS
     ${botBadge(ctx.linkState, ctx.halted)}
     <span class="role wide">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</span>
     <form method="post" action="/logout" class="wide"><button type="submit">Log out</button></form>
-    <details class="menu">
+  </span>
+  <details class="menu">
       <summary aria-label="Menu">☰${ctx.waiting ? html` <span class="badge">${ctx.waiting}</span>` : ""}</summary>
       <div class="panel">
         <nav aria-label="Main">${navLinks(ctx)}</nav>
         <p class="role">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</p>
         <form method="post" action="/logout"><button type="submit">Log out</button></form>
       </div>
-    </details>
-  </span>`
+  </details>`
       : ""
   }
 </header>
@@ -426,7 +438,7 @@ export function homePage(
 </nav>
 <form method="get" action="/" class="filters">
   <input type="hidden" name="tab" value="${data.tab}">
-  <label for="q">Search by name, Andrew ID or phone</label>
+  <label for="q">Search by name, ID or phone</label>
   <input id="q" name="q" value="${data.q}" maxlength="100" dir="auto">
   ${
     data.groups.length > 1
@@ -491,7 +503,7 @@ function endingCell(ending: Ending | undefined, app: Application): Html {
 
 export interface DirectoryLink {
   url: string;
-  /** "template": the URL already contains the Andrew ID. "page": a search page to paste it into. */
+  /** "template": the URL already contains the ID. "page": a search page to paste it into. */
   mode: "template" | "page";
 }
 
@@ -507,7 +519,8 @@ export function applicationPage(
     actions: DashboardAction[];
     /** An approve or reject waiting in the WhatsApp queue, and about when it runs (ISO). */
     queuedOp?: { action: "approve" | "reject"; at: string } | undefined;
-    directory: DirectoryLink;
+    /** Where to look the ID up (DIRECTORY_LOOKUP_URL). Undefined when none is set. */
+    directory: DirectoryLink | undefined;
     warnings: string[];
     canMessage: boolean;
     /** How a closed application ended (who decided and why). Not set while it's open. */
@@ -560,15 +573,19 @@ ${message(data.notice, data.error)}
 ${data.warnings.length ? data.warnings.map((w) => html`<p class="warning" role="alert">${w}</p>`) : html`<p class="notice">No warnings.</p>`}
 ${
   app.andrewId
-    ? html`<p>${
-        data.directory.mode === "template"
-          ? html`<a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">Look up their Andrew ID in the CMU directory</a>`
-          : html`<a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">Open the CMU directory</a>, then search for the Andrew ID below.`
-      }</p>
-<label for="copy-id">Andrew ID to copy (select it, then copy)</label>
+    ? html`${
+        !data.directory
+          ? ""
+          : data.directory.mode === "template"
+          ? html`<p><a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">Look up their ID in the directory</a></p>`
+          : html`<p><a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">Open the directory</a>, then search for the ID below.</p>`
+      }
+<label for="copy-id">ID to copy (select it, then copy)</label>
 <div class="ut"><span class="mk">⟦${ctx.marker ?? ""}⟧ start</span> <input id="copy-id" readonly value="${stripMarkers(app.andrewId)}" dir="auto"> <span class="mk">⟦${ctx.marker ?? ""}⟧ end</span></div>`
     : data.fields.some((f) => f.type === "andrew_id")
-      ? html`<p>No Andrew ID was found in their messages. Read the conversation below, or <a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">open the CMU directory</a>.</p>`
+      ? html`<p>No ID was found in their messages. Read the conversation below${
+          data.directory ? html`, or <a href="${data.directory.url}" target="_blank" rel="noopener noreferrer">open the directory</a>` : ""
+        }.</p>`
       : ""
 }
 </section>
@@ -706,7 +723,7 @@ ${action === "approve" && data.approvedMessage ? html`<p>The group's approved me
     data.reject
       ? html`<fieldset>
     <legend>Also</legend>
-    <p><label><input type="checkbox" name="also_blacklist" value="1"> Also blacklist their phone number and Andrew ID, so future requests are rejected without a message</label></p>
+    <p><label><input type="checkbox" name="also_blacklist" value="1"> Also blacklist their phone number and ID, so future requests are rejected without a message</label></p>
     <p><label><input type="checkbox" name="send_message" value="1" ${data.reject.sendByDefault ? html`checked` : ""}> Send the group's rejection message</label></p>
     <label for="message_text">Rejection message (you can change it for this applicant)</label>
     <textarea id="message_text" name="message_text" maxlength="2000" dir="auto">${data.reject.rejectionText}</textarea>
@@ -805,14 +822,14 @@ ${
   <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th><th scope="col">Added at</th><th scope="col">Rejected</th><th scope="col">Last rejected</th>${canEdit ? html`<th scope="col">Remove</th>` : ""}</tr></thead>
   <tbody>${data.entries.map(
     (e) => html`<tr>
-    <td data-label="Kind">${e.kind === "phone" ? "Phone" : "Andrew ID"}</td>
+    <td data-label="Kind">${e.kind === "phone" ? "Phone" : "ID"}</td>
     <td class="first">${e.kind === "phone" ? `+${e.value}` : e.value}</td>
     <td dir="auto" data-label="Applies to">${groupName(e.groupJid)}</td>
     <td dir="auto" data-label="Reason">${e.reason ?? ""}</td>
     <td data-label="Added at">${formatLocal(e.createdAt, ctx.tz)}</td>
     <td data-label="Rejected">${e.hits ?? 0} time${(e.hits ?? 0) === 1 ? "" : "s"}</td>
     <td data-label="Last rejected">${e.lastHitAt ? formatLocal(e.lastHitAt, ctx.tz) : "never"}</td>
-    ${canEdit ? html`<td><a href="/blacklist/${e.id}/confirm-remove">Remove ${e.kind === "phone" ? "phone" : "Andrew ID"} ${e.value}</a></td>` : ""}
+    ${canEdit ? html`<td><a href="/blacklist/${e.id}/confirm-remove">Remove ${e.kind === "phone" ? "phone" : "ID"} ${e.value}</a></td>` : ""}
   </tr>`,
   )}</tbody>
 </table></div>`
@@ -824,9 +841,9 @@ ${
   <label for="kind">Kind</label>
   <select id="kind" name="kind" required>
     <option value="phone">Phone number</option>
-    <option value="andrew_id">Andrew ID</option>
+    <option value="andrew_id">ID</option>
   </select>
-  <label for="value">Value (phone with country code, or Andrew ID)</label>
+  <label for="value">Value (phone with country code, or ID)</label>
   <input id="value" name="value" required maxlength="100">
   <label for="bl-group">Applies to</label>
   <select id="bl-group" name="group">
@@ -843,7 +860,7 @@ ${
 }
 
 export function blacklistConfirmRemovePage(ctx: PageContext, entry: BlacklistEntry): Html {
-  const what = `${entry.kind === "phone" ? "phone" : "Andrew ID"} ${entry.value}`;
+  const what = `${entry.kind === "phone" ? "phone" : "ID"} ${entry.value}`;
   return layout(
     `Confirm: remove ${what}`,
     ctx,

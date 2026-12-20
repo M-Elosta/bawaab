@@ -50,11 +50,11 @@ export function westernDigits(text: string): string {
     .replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x06f0));
 }
 
-/** " @AAli@andrew.cmu.edu " -> "aali". Undefined if not a valid Andrew ID. */
+/** " @AAli@andrew.cmu.edu " -> "aali" (any email address is cut to the part before the @). Undefined if not a valid ID. */
 export function normalizeAndrewId(input: string): string | undefined {
   let id = cleanText(input).trim().toLowerCase();
   id = id.replace(/^@/, "");
-  id = id.replace(/@(andrew\.)?cmu\.edu$/, "");
+  id = id.replace(/@[a-z0-9-]+(\.[a-z0-9-]+)+$/, "");
   return ANDREW_ID.test(id) ? id : undefined;
 }
 

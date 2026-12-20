@@ -16,11 +16,12 @@ export interface SummaryData {
   period: Period;
   total: Counts;
   groups: SummaryGroup[];
-  blacklist: { entries: number; phones: number; andrewIds: number; hits: number; lastHitAt: string | null };
+  /** Entries on the blacklist, and how many times one of them asked to join (and was turned away). */
+  blacklist: { entries: number; hits: number; lastHitAt: string | null };
 }
 
-function tile(value: number | string, label: string, tone = ""): Html {
-  return html`<div class="stat ${tone}"><span class="num">${value}</span><span class="what">${label}</span></div>`;
+function tile(value: number | string, label: string, tone = "", extra?: string): Html {
+  return html`<div class="stat ${tone}"><span class="num">${value}</span><span class="what">${label}${extra ? html` <span class="extra">(${extra})</span>` : ""}</span></div>`;
 }
 
 function countsBlock(ctx: PageContext, c: Counts): Html {
@@ -31,8 +32,7 @@ function countsBlock(ctx: PageContext, c: Counts): Html {
   return html`<div class="stats">
   ${tile(c.requests, "Requests")}
   ${tile(c.approved, "Approved", "good")}
-  ${tile(c.rejected, "Rejected", "bad")}
-  ${tile(c.rejectedBlacklisted, "Rejected and blacklisted", "bad")}
+  ${tile(c.rejected, "Rejected", "bad", `${c.rejectedBlacklisted} blacklisted`)}
   ${tile(c.timedOut, "Timed out")}
   ${tile(c.withdrawn, "Withdrawn")}
   ${tile(c.open, "Still open", "open")}
@@ -78,11 +78,9 @@ ${countsBlock(ctx, g)}
 <h2>Blacklist</h2>
 <div class="stats">
   ${tile(bl.entries, "On the blacklist")}
-  ${tile(bl.phones, "Phone numbers")}
-  ${tile(bl.andrewIds, "Andrew IDs")}
-  ${tile(bl.hits, "Times it rejected someone", "bad")}
+  ${tile(bl.hits, "Times they tried to join", "bad")}
 </div>
-<p class="hint">${bl.lastHitAt ? `It last rejected someone on ${formatLocal(bl.lastHitAt, ctx.tz)}.` : "It hasn't rejected anyone yet."} These are all-time numbers.</p>
+<p class="hint">${bl.lastHitAt ? `The last one tried on ${formatLocal(bl.lastHitAt, ctx.tz)}.` : "Nobody on it has tried to join yet."} Each try was rejected without a message. All-time numbers.</p>
 </section>
 <p class="hint">Requests are counted by when they were made. "Rejected" includes the blacklist; "Timed out" means no reply in time. Old applications keep counting after their details are deleted.</p>`,
   );

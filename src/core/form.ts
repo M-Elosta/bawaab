@@ -12,16 +12,16 @@ export type FieldType = (typeof FIELD_TYPES)[number];
 export const FIELD_TYPE_LABELS: Record<FieldType, string> = {
   name: "Name",
   text: "Text",
-  andrew_id: "Andrew ID",
+  andrew_id: "ID",
   year: "Graduation year",
 };
 
 /** One line per type, shown on the form settings page: what each type checks. */
 export const FIELD_TYPE_HELP: Record<FieldType, string> = {
-  name: "Name: their name, 2 to 200 characters. Shown to reviewers, used for search, and matched against the directory.",
+  name: "Name: their name, 2 to 200 characters. Shown to reviewers and used for search.",
   text: "Text: accepts anything, 2 to 200 characters.",
   andrew_id:
-    "Andrew ID: letters and digits only, starting with a letter. Strips @andrew.cmu.edu, rejects student ID numbers, and powers the directory link and the duplicate warning.",
+    "ID: a username-style ID (a student ID, member ID or the part of an email before the @): letters and digits, starting with a letter. An email address is cut to the part before the @. Long numbers are refused, so private ID numbers aren't stored. Powers the directory link, the duplicate warning and the blacklist.",
   year: "Graduation year: reads 2028, 28 or ٢٠٢٨, and rejects impossible years (only this year up to 6 years ahead).",
 };
 
@@ -37,7 +37,7 @@ export interface FormField {
 
 export const DEFAULT_FORM: readonly FormField[] = [
   { id: "name", label: "Name", type: "name" },
-  { id: "andrew_id", label: "Andrew ID (the part before @andrew.cmu.edu)", type: "andrew_id" },
+  { id: "andrew_id", label: "ID (the part of your email before the @)", type: "andrew_id" },
   { id: "grad_year", label: "Graduation year", type: "year" },
 ];
 
@@ -55,7 +55,7 @@ export function isFieldId(v: unknown): v is string {
   return typeof v === "string" && /^[a-z0-9_]{1,40}$/.test(v);
 }
 
-/** "Name:\nAndrew ID (the part before @andrew.cmu.edu):\nGraduation year:" */
+/** "Name:\nID (the part of your email before the @):\nGraduation year:" */
 export function renderForm(fields: readonly FormField[]): string {
   return fields.map((f) => `${f.label}:`).join("\n");
 }
@@ -99,7 +99,7 @@ export function normalizeEditedAnswer(type: FieldType, value: string, currentYea
 const TYPE_ALIASES: Record<FieldType, string[]> = {
   name: ["name", "full name"],
   text: [],
-  andrew_id: ["andrew id", "andrewid", "andrew", "id"],
+  andrew_id: ["andrew id", "andrewid", "andrew", "member id", "student id", "user id", "username", "id"],
   year: ["graduation year", "grad year", "grad. year", "year"],
 };
 

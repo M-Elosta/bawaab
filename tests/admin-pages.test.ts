@@ -209,7 +209,7 @@ describe("/settings: groups", () => {
   it("each group has its own name, message texts and form", async () => {
     const { t, get, post } = withApp();
     const page = await get(`/settings/groups/${encodeURIComponent(GROUP)}`);
-    expect(page.body).toContain("We only use these details to confirm you&#39;re a CMU student");
+    expect(page.body).toContain("We only use these details to check your request");
     expect(page.body).toContain('name="expired_on" value="1" form="texts-form" checked');
     expect(page.body).not.toContain('name="approved_on" value="1" checked');
     const bad = await post(`/settings/groups/${encodeURIComponent(GROUP)}`, {

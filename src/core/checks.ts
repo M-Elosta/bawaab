@@ -23,7 +23,7 @@ export function editDistance(a: string, b: string): number {
   return dp[b.length]!;
 }
 
-/** Blacklist entries that nearly (but not exactly) match: a close Andrew ID, or the same last 8 phone digits. */
+/** Blacklist entries that nearly (but not exactly) match: a close ID, or the same last 8 phone digits. */
 export function nearBlacklist(entries: readonly BlacklistEntry[], who: { phone: string | null; andrewId: string | null }): BlacklistEntry[] {
   return entries.filter((e) => {
     if (e.kind === "andrew_id" && who.andrewId && e.value !== who.andrewId) {
@@ -48,11 +48,11 @@ export function reviewWarnings(input: {
   const out: string[] = [];
   const approved = input.sameAndrewId.filter((a) => a.state === "APPROVED");
   const others = input.sameAndrewId.filter((a) => a.state !== "APPROVED");
-  if (approved.length) out.push(`The same Andrew ID belongs to an approved member: ${list(approved)}.`);
-  if (others.length) out.push(`The same Andrew ID was used by another applicant: ${list(others)}.`);
+  if (approved.length) out.push(`The same ID belongs to an approved member: ${list(approved)}.`);
+  if (others.length) out.push(`The same ID was used by another applicant: ${list(others)}.`);
   if (input.samePhone.length) out.push(`This phone number applied before: ${list(input.samePhone)}.`);
   for (const e of input.nearBlacklisted) {
-    out.push(e.kind === "phone" ? "This phone number is very close to a blacklisted one. Check the Blacklist." : "The Andrew ID is very close to a blacklisted one. Check the Blacklist.");
+    out.push(e.kind === "phone" ? "This phone number is very close to a blacklisted one. Check the Blacklist." : "The ID is very close to a blacklisted one. Check the Blacklist.");
   }
   return out;
 }

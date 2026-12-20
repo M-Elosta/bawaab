@@ -36,7 +36,7 @@ export function decisionsWarningPage(ctx: PageContext): Html {
     "Export decisions",
     ctx,
     html`<h1>Export decisions</h1>
-<p class="warning" role="alert">This file holds personal data: applicants' names, Andrew IDs, graduation years and phone numbers, with each decision. It does not include their messages. Store it privately and delete it when you no longer need it.</p>
+<p class="warning" role="alert">This file holds personal data: applicants' names, IDs, graduation years and phone numbers, with each decision. It does not include their messages. Store it privately and delete it when you no longer need it.</p>
 <p><a class="button" href="/export/decisions.csv?ok=1">Download the decisions CSV</a></p>
 <p><a href="/export">Back</a></p>`,
   );
@@ -61,7 +61,7 @@ ${
     ? html`<div class="scroll"><table><caption>New entries</caption>
   <thead><tr><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Applies to</th><th scope="col">Reason</th></tr></thead>
   <tbody>${d.fresh.map(
-    (e) => html`<tr><td>${e.kind === "phone" ? "Phone" : "Andrew ID"}</td><td>${e.kind === "phone" ? `+${e.value}` : e.value}</td><td>${e.groupJid ?? "All groups"}</td><td dir="auto">${e.reason ?? ""}</td></tr>`,
+    (e) => html`<tr><td>${e.kind === "phone" ? "Phone" : "ID"}</td><td>${e.kind === "phone" ? `+${e.value}` : e.value}</td><td>${e.groupJid ?? "All groups"}</td><td dir="auto">${e.reason ?? ""}</td></tr>`,
   )}</tbody></table></div>`
     : ""
 }`

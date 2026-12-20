@@ -23,7 +23,7 @@ describe("the applicant first, the bot as backup", () => {
     expect(kinds(t)).toEqual(["opener"]);
     await t.bot.handleText({ fromJid: LID, text: "Assalamu alaikum, I requested to join Test Group" });
     expect(kinds(t)).toEqual(["form"]);
-    expect(t.queued()[0]?.body).toContain("Name:\nAndrew ID (the part before @andrew.cmu.edu):\nGraduation year:");
+    expect(t.queued()[0]?.body).toContain("Name:\nID (the part of your email before the @):\nGraduation year:");
     await t.flush();
     expect(t.wa.sent.map((m) => m.text)).toHaveLength(1); // only the form, never the opener
     const id = t.repo.listApplications()[0]!.id;
@@ -57,7 +57,7 @@ describe("the applicant first, the bot as backup", () => {
     await t.reply("yes sure"); // answers the opener
     expect(t.repo.listApplications()[0]!.state).toBe("WAITING_REPLY"); // not yet: they haven't answered the form
     await t.flush();
-    expect(t.wa.sent[1]?.text).toContain("Andrew ID (the part before @andrew.cmu.edu):");
+    expect(t.wa.sent[1]?.text).toContain("ID (the part of your email before the @):");
     await t.reply("Ahmed Ali, aali, class of 2027");
     expect(t.repo.listApplications()[0]!.state).toBe("NEEDS_REVIEW");
   });
@@ -119,9 +119,9 @@ describe("messages without a join request", () => {
 describe("openers", () => {
   it("three short defaults, no form", () => {
     expect(DEFAULT_TEXTS.openers).toEqual([
-      "Assalamu alaikum, saw your request to join {GROUP_NAME}",
-      "Salam, got your request for {GROUP_NAME}, do you have a minute for a couple of quick questions?",
-      "Assalamu alaikum 👋 this is the {GROUP_NAME} admin, about your join request",
+      "Hi, I saw your request to join {GROUP_NAME}",
+      "Hi, got your request for {GROUP_NAME}, do you have a minute for a couple of quick questions?",
+      "Hi 👋 this is the {GROUP_NAME} admin, about your join request",
     ]);
   });
 
@@ -148,7 +148,7 @@ describe("openers", () => {
     const t = setup();
     const page = await (await t.web().request(`/settings/groups/${encodeURIComponent(GROUP)}`)).text();
     expect(page).toContain('<textarea id="openers" name="openers"');
-    expect(page).toContain("Assalamu alaikum, saw your request to join {GROUP_NAME}\nSalam");
+    expect(page).toContain("Hi, I saw your request to join {GROUP_NAME}\nHi, got");
     const body = new URLSearchParams({ name: "Test Group", intro: "Hi {FORM}", received: "Got it", openers: "Hello about {GROUP_NAME}\nHi there", reminder: "r", alsoReceived: "a", approved: "y", rejected: "n", expired: "e" });
     expect((await t.web().request(`/settings/groups/${encodeURIComponent(GROUP)}`, { method: "POST", headers: SAME, body: body.toString() })).status).toBe(303);
     expect(t.settings.groups.get(GROUP)!.texts.openers).toEqual(["Hello about {GROUP_NAME}", "Hi there"]);

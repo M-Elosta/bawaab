@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CMU_DIRECTORY, directoryLink, isSameOrigin } from "../src/web/server.ts";
+import { directoryLink, isSameOrigin } from "../src/web/server.ts";
 import { GROUP, setup } from "./helpers.ts";
 
 const LID = "111111111111111@lid";
@@ -323,11 +323,10 @@ describe("blacklist for the AI agent", () => {
 });
 
 describe("directoryLink", () => {
-  it("links straight to the ID with {ANDREW_ID}, otherwise to the search page as-is", () => {
+  it("links straight to the ID with {ANDREW_ID}, otherwise to the search page as-is; none when not set", () => {
     expect(directoryLink("https://d.example/?q={ANDREW_ID}", "aali")).toEqual({ url: "https://d.example/?q=aali", mode: "template" });
-    expect(directoryLink(undefined, "aali")).toEqual({ url: CMU_DIRECTORY, mode: "page" });
+    expect(directoryLink(undefined, "aali")).toBeUndefined();
     expect(directoryLink("https://www.cmu.edu/directory-contact", "aali")).toEqual({ url: "https://www.cmu.edu/directory-contact", mode: "page" });
-    expect(CMU_DIRECTORY).toBe("https://www.cmu.edu/directory-contact");
   });
 });
 
@@ -338,9 +337,9 @@ describe("review page checks", () => {
     t.repo.updateApplication(other.id, { andrewId: "aali" });
     t.repo.addBlacklist("andrew_id", "aalli", "spam");
     const body = await (await t.web().request(`/applications/${id}`)).text();
-    expect(body).toContain(`The same Andrew ID was used by another applicant: Applicant #${other.id} (rejected).`);
+    expect(body).toContain(`The same ID was used by another applicant: Applicant #${other.id} (rejected).`);
     expect(body).toContain(`This phone number applied before: Applicant #${other.id} (rejected).`);
-    expect(body).toContain("The Andrew ID is very close to a blacklisted one.");
+    expect(body).toContain("The ID is very close to a blacklisted one.");
   });
 });
 

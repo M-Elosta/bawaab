@@ -151,14 +151,14 @@ function str(value: unknown, max = 2000): string {
 }
 
 
-export const CMU_DIRECTORY = "https://www.cmu.edu/directory-contact";
-
 /**
- * Where to look the Andrew ID up. With {ANDREW_ID} in DIRECTORY_LOOKUP_URL, a direct link;
- * otherwise the search page as-is (the reviewer pastes the ID). Blank = the CMU directory search.
+ * Where to look the ID up (DIRECTORY_LOOKUP_URL, for example a university or company
+ * directory). With {ANDREW_ID} in it, a direct link; otherwise the search page as-is (the
+ * reviewer pastes the ID). Not set: no directory link.
  */
-export function directoryLink(template: string | undefined, andrewId: string | null): DirectoryLink {
-  const url = template || CMU_DIRECTORY;
+export function directoryLink(template: string | undefined, andrewId: string | null): DirectoryLink | undefined {
+  if (!template) return undefined;
+  const url = template;
   if (andrewId && url.includes("{ANDREW_ID}")) return { url: url.replaceAll("{ANDREW_ID}", encodeURIComponent(andrewId)), mode: "template" };
   return { url: url.replaceAll("{ANDREW_ID}", ""), mode: "page" };
 }
@@ -342,7 +342,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
     });
     const blacklisted = repo.findBlacklisted({ phone: application.phone, andrewId: application.andrewId, groupJid: application.groupJid });
     if (blacklisted) {
-      warnings.unshift(`On the blacklist: ${blacklisted.reason ?? "no reason given"} (their ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}).`);
+      warnings.unshift(`On the blacklist: ${blacklisted.reason ?? "no reason given"} (their ${blacklisted.kind === "phone" ? "phone number" : "ID"}).`);
     }
     return c.html(
       applicationPage(
@@ -461,7 +461,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
       const raw = str(body[`f_${f.id}`], 200);
       const next = raw === "" ? undefined : normalizeEditedAnswer(f.type, raw, year);
       if (raw !== "" && next === undefined) {
-        return showApplication(c, id, { error: `"${f.label}" doesn't look right${f.type === "andrew_id" ? " (an Andrew ID is letters and digits, starting with a letter)" : f.type === "year" ? " (use a 4-digit year)" : ""}. Nothing was saved.` }, 400);
+        return showApplication(c, id, { error: `"${f.label}" doesn't look right${f.type === "andrew_id" ? " (an ID is letters and digits, starting with a letter)" : f.type === "year" ? " (use a 4-digit year)" : ""}. Nothing was saved.` }, 400);
       }
       const old = answers[f.id];
       if (String(old ?? "") === String(next ?? "")) continue;
@@ -571,8 +571,6 @@ export function createApp(deps: WebDeps): Hono<Env> {
         groups: groups.map((g) => ({ ...g, label: labels.get(g.jid) ?? g.jid, screened: settings.groups.isEnabled(g.jid) })),
         blacklist: {
           entries: entries.length,
-          phones: entries.filter((e) => e.kind === "phone").length,
-          andrewIds: entries.filter((e) => e.kind === "andrew_id").length,
           hits: entries.reduce((n, e) => n + (e.hits ?? 0), 0),
           lastHitAt,
         },
@@ -596,10 +594,10 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const groupJid = str(body.group, 100) || null;
     if (groupJid && !settings.groups.get(groupJid)) return c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), groups: blacklistGroups(), error: "Choose a group from the list." }), 400);
     const fail = (error: string) => c.html(blacklistPage(ctx(c), { entries: repo.listBlacklist(), groups: blacklistGroups(), error }), 400);
-    if (!isBlacklistKind(kind)) return fail("Choose a kind: phone number or Andrew ID.");
+    if (!isBlacklistKind(kind)) return fail("Choose a kind: phone number or ID.");
     const value = normalizeBlacklistValue(kind, str(body.value, 100));
     if (!value) {
-      return fail(kind === "phone" ? "That is not a valid phone number. Use digits with the country code, e.g. 97412345678." : "That is not a valid Andrew ID.");
+      return fail(kind === "phone" ? "That is not a valid phone number. Use digits with the country code, e.g. 97412345678." : "That is not a valid ID.");
     }
     if (!repo.addBlacklist(kind, value, reason, groupJid)) return fail(`${value} is already on the blacklist.`);
     repo.addEvent(null, "user", "blacklist_add", `${kind} ${value}${reason ? `: ${reason}` : ""}`);
@@ -1219,7 +1217,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
         d.repo.addEvent(id, actor, "blacklist_add", `phone ${application.phone}`);
       }
       if (application.andrewId && d.repo.addBlacklist("andrew_id", application.andrewId, reason)) {
-        d.repo.addEvent(id, actor, "blacklist_add", "Their Andrew ID was added to the blacklist");
+        d.repo.addEvent(id, actor, "blacklist_add", "Their ID was added to the blacklist");
       }
     }
     if (result.ok) return { ok: true, queued: result.queued };

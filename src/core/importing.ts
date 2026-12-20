@@ -46,7 +46,7 @@ function checkEntry(raw: { kind?: unknown; value?: unknown; groupJid?: unknown; 
   }
   const value = typeof raw.value === "string" ? normalizeBlacklistValue(raw.kind, raw.value) : undefined;
   if (!value) {
-    skipped.push(`${where}: not a valid ${raw.kind === "phone" ? "phone number" : "Andrew ID"}`);
+    skipped.push(`${where}: not a valid ${raw.kind === "phone" ? "phone number" : "ID"}`);
     return undefined;
   }
   const groupJid = typeof raw.groupJid === "string" && raw.groupJid.trim() ? raw.groupJid.trim() : null;

@@ -173,13 +173,13 @@ describe("groups without an Andrew ID field", () => {
     await t.reply("Name: Sample Applicant", LID);
     const id = t.repo.listApplications()[0]!.id;
     const body = await (await t.web().request(`/applications/${id}`)).text();
-    expect(body).not.toContain("No Andrew ID was found");
-    expect(body).not.toContain("Open the CMU directory");
+    expect(body).not.toContain("No ID was found");
+    expect(body).not.toContain("Open the directory");
     // With the default form (it has an Andrew ID field) the text is there.
     const other = setup();
     await other.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: LID, action: "created" });
     await other.reply("Name: Sample Applicant", LID);
     const withField = await (await other.web().request(`/applications/${other.repo.listApplications()[0]!.id}`)).text();
-    expect(withField).toContain("No Andrew ID was found");
+    expect(withField).toContain("No ID was found");
   });
 });

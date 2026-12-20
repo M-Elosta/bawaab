@@ -73,7 +73,7 @@ describe("Summary page", () => {
     const body = await (await t.web("user").request("/summary")).text();
     expect(body).toContain('<span class="num">3</span><span class="what">Requests</span>');
     expect(body).toContain('<span class="num">1</span><span class="what">Approved</span>');
-    expect(body).toContain('<span class="num">1</span><span class="what">Rejected and blacklisted</span>');
+    expect(body).toContain('<span class="num">1</span><span class="what">Rejected <span class="extra">(1 blacklisted)</span></span>');
     expect(body).toContain('<span class="num">1</span><span class="what">Still open</span>');
     expect(body).toContain("Of the 1 rejected, <strong>1</strong> was blacklisted: 0 already on the blacklist when they asked, 1 added when they were rejected.");
     expect(body).toContain('<span class="num">1</span><span class="what">On the blacklist</span>');
@@ -96,5 +96,35 @@ describe("Summary page", () => {
     expect(body).toContain('<a href="/summary" aria-current="page">Summary</a>');
     expect(body).toContain('<details class="menu">');
     expect(body.match(/>Summary<\/a>/g)).toHaveLength(2);
+  });
+});
+
+describe("general wording", () => {
+  it("an ID from any email address is cut to the part before the @", async () => {
+    const { normalizeAndrewId } = await import("../src/core/parser.ts");
+    expect(normalizeAndrewId("aali@andrew.cmu.edu")).toBe("aali");
+    expect(normalizeAndrewId("Jdoe@company.example.org")).toBe("jdoe");
+    expect(normalizeAndrewId("1234567")).toBeUndefined();
+  });
+
+  it("groups set up before keep the old wording; new groups get the general one", async () => {
+    const { openDb } = await import("../src/db/connection.ts");
+    const { Repo } = await import("../src/db/queries.ts");
+    const { Groups } = await import("../src/groups.ts");
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const repo = new Repo(openDb(":memory:"));
+    const groups = new Groups(repo);
+    // A group saved before migration 017, still on the built-in wording.
+    repo.db.prepare("UPDATE groups SET texts_json = NULL, form_json = NULL").run();
+    repo.db.prepare("INSERT INTO groups (jid, enabled, name, form_json, texts_json, updated_at) VALUES ('1@g.us', 1, 'Old', NULL, NULL, '2026-12-01T00:00:00Z')").run();
+    repo.db.exec(readFileSync(join(import.meta.dirname, "../src/db/migrations/017_keep_old_wording.sql"), "utf8"));
+    const old = groups.get("1@g.us")!;
+    expect(old.texts.intro).toContain("To confirm you're a CMU student");
+    expect(old.texts.openers[0]).toBe("Assalamu alaikum, saw your request to join {GROUP_NAME}");
+    expect(old.form[1]!.label).toBe("Andrew ID (the part before @andrew.cmu.edu)");
+    groups.save("2@g.us", { enabled: true, name: "New" });
+    expect(groups.get("2@g.us")!.texts.intro).toContain("Before we let you in");
+    expect(groups.get("2@g.us")!.form[1]!.label).toBe("ID (the part of your email before the @)");
   });
 });

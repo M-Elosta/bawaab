@@ -723,7 +723,7 @@ ${formSection(conf.form, `/settings/groups/${jid}/form`)}
 export function formSection(fields: FormField[], action: string): Html {
   const rows = [...fields, ...(fields.length < MAX_FIELDS ? [{ id: "", label: "", type: "text" as const }] : [])];
   return html`<h2>Form fields</h2>
-<p><small>The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. A form can have one Name, one Andrew ID and one Graduation year field.</small></p>
+<p><small>The intro shows these as lines to fill in. Replies that use these labels fill the fields by themselves. To remove a field, clear its label. A form can have one Name, one ID and one Graduation year field.</small></p>
 <form method="post" action="${action}">
   <div class="scroll"><table>
     <caption>Fields (${fields.length})</caption>

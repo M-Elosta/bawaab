@@ -145,7 +145,7 @@ export function describeEvent(e: HistoryEvent): HistoryLine | undefined {
     case "fields_edited":
       return line(`${by(e.actor)} edited fields`, detail?.replace(/^Edited: /, ""));
     case "blacklist_add":
-      return line(`Added to the blacklist by ${by(e.actor)}`, /^phone /.test(e.detail ?? "") ? "phone number" : /andrew/i.test(e.detail ?? "") ? "Andrew ID" : undefined);
+      return line(`Added to the blacklist by ${by(e.actor)}`, /^phone /.test(e.detail ?? "") ? "phone number" : /andrew|\bID\b/i.test(e.detail ?? "") ? "ID" : undefined);
     case "whatsapp_error":
       return line("WhatsApp error", detail);
     case "opener_cancelled":

@@ -188,7 +188,7 @@ describe("import", () => {
     const page = await res.text();
     expect(page).toContain("1 new blacklist entry will be added. 1 already on the blacklist will be skipped.");
     expect(page).toContain("Line 4: not a valid phone number");
-    expect(page).toContain("Line 5: not a valid Andrew ID");
+    expect(page).toContain("Line 5: not a valid ID");
     expect(t.repo.listBlacklist()).toHaveLength(1); // nothing yet
     const id = /action="\/import\/(\d+)\/apply"/.exec(page)![1];
     const done = await t.web().request(`/import/${id}/apply`, { method: "POST", headers: SAME });
