@@ -15,6 +15,7 @@ import { Protection } from "./protection.ts";
 import { pick } from "./core/timing.ts";
 import { Settings } from "./settings.ts";
 import { createApp, startServer } from "./web/server.ts";
+import { passwordFingerprint } from "./web/auth.ts";
 
 let config: Config;
 try {
@@ -32,6 +33,8 @@ ensureDataDirs();
 const logger = createLogger();
 const repo = new Repo(openDb(DB_PATH));
 logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "database ready");
+// A changed dashboard password (or a removed AI agent login) signs everyone out.
+if (repo.resetSessionsIfPasswordsChanged(passwordFingerprint(config))) logger.warn("dashboard passwords changed: everyone was signed out");
 
 let bot: Bot | undefined;
 let settings: Settings | undefined;
@@ -121,8 +124,7 @@ const server = startServer(createApp({ repo, bot, wa, settings, config, logger, 
 protection.onStart();
 bot.cancelQueuedColdOnStart();
 
-await wa.start();
-
+// Before connecting, so a stop during the first connect still shuts down cleanly.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     logger.info(`${signal} received, shutting down`);
@@ -140,3 +142,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     });
   });
 }
+
+await wa.start();

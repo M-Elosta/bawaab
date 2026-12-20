@@ -353,6 +353,7 @@ export class Repo {
     return row ? toApplication(row) : undefined;
   }
 
+  /** Newest first. `limit` -1 means all of them. */
   listApplications(state?: State, limit = 500): Application[] {
     const rows = state
       ? this.db.prepare("SELECT * FROM applications WHERE state = ? ORDER BY requested_at DESC, id DESC LIMIT ?").all(state, limit)
@@ -953,6 +954,10 @@ export class Repo {
     this.db.prepare("INSERT INTO messages (application_id, direction, text, at) VALUES (?, ?, ?, ?)").run(applicationId, direction, text, this.nowIso());
   }
 
+  countMessages(applicationId: number, direction: "in" | "out"): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE application_id = ? AND direction = ?").get(applicationId, direction) as { n: number }).n;
+  }
+
   /** Copy one application's incoming messages to another (same person, another group). */
   copyIncomingMessages(fromId: number, toId: number): void {
     this.db
@@ -1005,6 +1010,18 @@ export class Repo {
 
   deleteSession(tokenHash: string): void {
     this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  /**
+   * Sign everyone out when the dashboard passwords change. `fingerprint` comes from the
+   * password hashes in .env: a new password, or removing the AI agent login, ends the
+   * old sessions instead of leaving them valid for up to 7 days.
+   */
+  resetSessionsIfPasswordsChanged(fingerprint: string): boolean {
+    if (this.getMeta("password_fingerprint") === fingerprint) return false;
+    const signedOut = this.db.prepare("DELETE FROM sessions").run().changes > 0;
+    this.setMeta("password_fingerprint", fingerprint);
+    return signedOut;
   }
 
   deleteExpiredSessions(): number {

@@ -50,6 +50,11 @@ export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+/** Changes whenever a dashboard password hash in .env changes, or the agent login is added or removed. */
+export function passwordFingerprint(hashes: { USER_PASSWORD_HASH: string; AGENT_PASSWORD_HASH?: string | undefined }): string {
+  return createHash("sha256").update(`${hashes.USER_PASSWORD_HASH}\n${hashes.AGENT_PASSWORD_HASH ?? ""}`).digest("hex");
+}
+
 export const SESSION_COOKIE = "bawwab_session";
 export const SESSION_DAYS = 7;
 

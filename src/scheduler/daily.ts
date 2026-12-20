@@ -69,7 +69,7 @@ export async function runDailyJob(deps: DailyDeps): Promise<DailyResult> {
   let expired = 0;
   const receivingOff = deps.settings.receivingOff?.() ?? false;
   const off = deps.settings.receiveOffPeriods?.() ?? [];
-  for (const app of receivingOff ? [] : repo.listApplications("WAITING_REPLY")) {
+  for (const app of receivingOff ? [] : repo.listApplications("WAITING_REPLY", -1)) {
     if (!enabled(app.groupJid)) continue;
     // Already decided by hand (waiting its random time): leave it alone.
     if (repo.pendingGroupOpFor(app.id)) continue;

@@ -8,7 +8,6 @@
 // No timers, network calls, file reads or environment variables. Pure.
 
 export const GROUP_OP_LIMIT = { max: 3, windowMs: 10 * 60_000 } as const;
-export const GROUP_OP_GAP_SEC = { min: 30, max: 120 } as const;
 
 /**
  * When the next group operation may run: undefined if now.

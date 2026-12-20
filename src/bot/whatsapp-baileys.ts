@@ -147,7 +147,7 @@ export class BaileysWhatsApp implements WhatsApp {
 
   async listJoinRequests(groupJid: string): Promise<Person[]> {
     const rows = await this.requireSocket().groupRequestParticipantsList(groupJid);
-    this.opts.logger.debug({ rows }, "raw join request list");
+    this.opts.logger.debug({ count: rows.length }, "join request list");
     return rows
       .filter((r) => !!r.jid)
       .map((r) => ({ jid: jidNormalizedUser(r.jid), altJid: r.phone_number ? jidNormalizedUser(r.phone_number) : undefined }));
@@ -305,7 +305,8 @@ export class BaileysWhatsApp implements WhatsApp {
 
       const join = events["group.join-request"];
       if (join) {
-        logger.info({ group: join.id, participant: join.participant, participantPn: join.participantPn, action: join.action }, "join request event");
+        // No phone number in the logs: whether WhatsApp gave one is enough.
+        logger.info({ group: join.id, hasPhone: !!join.participantPn, action: join.action }, "join request event");
         await this.safely("onJoinRequest", () =>
           this.opts.events?.onJoinRequest?.({
             groupJid: join.id,
