@@ -527,7 +527,9 @@ export class Repo {
            phone = NULL, requester_jid = ?, note = NULL, human_reason = NULL,
            answers = NULL, answer_sources = NULL WHERE id = ?`,
       );
-      const wipeEvents = this.db.prepare("UPDATE events SET detail = NULL WHERE application_id = ?");
+      // The bot's own "Blacklisted ..." note on arrival holds no personal data and says how it
+      // ended (for the Summary counts), so it stays.
+      const wipeEvents = this.db.prepare("UPDATE events SET detail = NULL WHERE application_id = ? AND NOT (action = 'requested' AND detail LIKE 'Blacklisted%')");
       const wipeMessages = this.db.prepare("DELETE FROM messages WHERE application_id = ?");
       const wipeEdits = this.db.prepare("DELETE FROM field_edits WHERE application_id = ?");
       for (const id of ids) {

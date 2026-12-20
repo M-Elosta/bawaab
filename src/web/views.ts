@@ -35,7 +35,7 @@ export interface PageContext {
 function section(path: string | undefined): string | undefined {
   if (!path) return undefined;
   if (path === "/" || path.startsWith("/applications") || path.startsWith("/bulk-approve")) return "/";
-  for (const top of ["/blacklist", "/status", "/whatsapp", "/settings", "/export", "/import"]) {
+  for (const top of ["/summary", "/blacklist", "/status", "/whatsapp", "/settings", "/export", "/import"]) {
     if (path === top || path.startsWith(`${top}/`)) return top === "/whatsapp" ? "/status" : top === "/export" || top === "/import" ? "/settings" : top;
   }
   return undefined;
@@ -59,6 +59,28 @@ header .right { margin-left: auto; font-size: .9rem; }
 header .right > * { display: inline-block; margin-left: .5rem; vertical-align: middle; }
 header form { margin: 0; }
 header form button { background: none; border: 1px solid #fff8; color: #fff; padding: .15rem .55rem; margin: 0; font-size: .85rem; border-radius: 1rem; cursor: pointer; width: auto; }
+/* The menu button: phones only. Plain HTML (no scripts): tap to open, tap again to close. */
+details.menu { display: none; position: relative; }
+details.menu summary { list-style: none; cursor: pointer; font-size: 1.3rem; line-height: 1; padding: .25rem .55rem; border: 1px solid #fff8; border-radius: .4rem; margin: 0; }
+details.menu summary::-webkit-details-marker { display: none; }
+details.menu summary .badge { font-size: .7rem; vertical-align: top; }
+details.menu .panel { position: absolute; right: 0; top: calc(100% + .4rem); z-index: 10; min-width: 13rem; background: var(--green); border: 1px solid #ffffff40; border-radius: var(--radius); padding: .5rem; box-shadow: 0 6px 20px #0004; }
+details.menu .panel nav a { display: block; padding: .55rem .7rem; border-radius: .4rem; text-decoration: none; }
+details.menu .panel nav a[aria-current="page"] { background: #ffffff2e; font-weight: bold; }
+details.menu .panel .role { margin: .5rem .7rem .3rem; font-size: .85rem; opacity: .85; }
+details.menu .panel form { margin: 0 .7rem .3rem; }
+
+/* Summary numbers */
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .5rem; margin: .4rem 0 .8rem; }
+.stat { border: 1px solid var(--line); border-radius: .5rem; padding: .55rem .7rem; background: #fafcfb; }
+.stat .num { display: block; font-size: 1.6rem; font-weight: bold; line-height: 1.2; }
+.stat .what { display: block; font-size: .85rem; color: var(--muted); }
+.stat.good .num { color: #1f6a2a; }
+.stat.bad .num { color: #9b1c2a; }
+.stat.open .num { color: #0b4f8a; }
+ul.facts { margin: .2rem 0 0; padding-inline-start: 1.1rem; }
+ul.facts li { margin: .2rem 0; }
+
 .badge { display: inline-block; min-width: 1.4em; padding: 0 .4em; border-radius: 1em; background: #d32f2f; color: #fff; font-size: .8rem; font-weight: bold; text-align: center; }
 .bot { display: inline-block; padding: .1rem .55rem; border-radius: 1em; font-size: .85rem; font-weight: bold; }
 .bot.ok { background: #2e7d32; color: #fff; }
@@ -158,10 +180,10 @@ details summary { cursor: pointer; font-weight: bold; margin: 1rem 0 .5rem; }
 
 /* Phones */
 @media (max-width: 40rem) {
-  header { padding: .5rem .7rem; }
-  header .right { margin-left: 0; width: 100%; }
-  header .right > :first-child { margin-left: 0; }
-  nav.main { order: 3; width: 100%; }
+  header { padding: .5rem .7rem; flex-wrap: nowrap; }
+  header .wide { display: none !important; }
+  details.menu { display: inline-block; }
+  header .right { margin-left: auto; }
   main { padding: .7rem; }
   h1 { font-size: 1.35rem; }
   .card { padding: .8rem; }
@@ -171,6 +193,7 @@ details summary { cursor: pointer; font-weight: bold; margin: 1rem 0 .5rem; }
   header form button { width: auto; }
   ol.thread li { max-width: 100%; }
   /* Tables become one card per row, each cell with its column name. */
+  .stats { grid-template-columns: 1fr 1fr; }
   table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: 100%; }
   table.stack { border: 0; background: none; }
   table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -185,6 +208,14 @@ details summary { cursor: pointer; font-weight: bold; margin: 1rem 0 .5rem; }
 /** "(3) Needs review · Bawwab": the count of applications waiting shows in the browser tab. */
 export function pageTitle(title: string, waiting: number | undefined): string {
   return `${waiting ? `(${waiting}) ` : ""}${title} · Bawwab`;
+}
+
+function navLinks(ctx: PageContext): Html {
+  return html`${navLink(ctx, "/", html`Applications${ctx.waiting ? html` <span class="badge" aria-label="${ctx.waiting} waiting for a decision">${ctx.waiting}</span>` : ""}`)}
+    ${navLink(ctx, "/summary", "Summary")}
+    ${navLink(ctx, "/blacklist", "Blacklist")}
+    ${navLink(ctx, "/status", "Status")}
+    ${ctx.role === "user" ? navLink(ctx, "/settings", "Settings") : ""}`;
 }
 
 function navLink(ctx: PageContext, href: string, label: Html | string): Html {
@@ -222,16 +253,19 @@ ${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshS
   <a class="brand" href="/"><img src="/icons/icon.svg" alt="" width="24" height="24"> Bawwab</a>
   ${
     ctx.role
-      ? html`<nav class="main" aria-label="Main">
-    ${navLink(ctx, "/", html`Applications${ctx.waiting ? html` <span class="badge" aria-label="${ctx.waiting} waiting for a decision">${ctx.waiting}</span>` : ""}`)}
-    ${navLink(ctx, "/blacklist", "Blacklist")}
-    ${navLink(ctx, "/status", "Status")}
-    ${ctx.role === "user" ? navLink(ctx, "/settings", "Settings") : ""}
-  </nav>
+      ? html`<nav class="main wide" aria-label="Main">${navLinks(ctx)}</nav>
   <span class="right">
     ${botBadge(ctx.linkState, ctx.halted)}
-    <span class="role">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</span>
-    <form method="post" action="/logout"><button type="submit">Log out</button></form>
+    <span class="role wide">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</span>
+    <form method="post" action="/logout" class="wide"><button type="submit">Log out</button></form>
+    <details class="menu">
+      <summary aria-label="Menu">☰${ctx.waiting ? html` <span class="badge">${ctx.waiting}</span>` : ""}</summary>
+      <div class="panel">
+        <nav aria-label="Main">${navLinks(ctx)}</nav>
+        <p class="role">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</p>
+        <form method="post" action="/logout"><button type="submit">Log out</button></form>
+      </div>
+    </details>
   </span>`
       : ""
   }

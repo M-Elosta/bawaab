@@ -41,6 +41,8 @@ import {
   type ImportedSettings,
 } from "../core/importing.ts";
 import { decisionsWarningPage, exportPage, importPreviewPage } from "./views-data.ts";
+import { summaryPage } from "./views-summary.ts";
+import { isPeriod, periodStart, summarize, type Period } from "../core/summary.ts";
 import { nearBlacklist, reviewWarnings } from "../core/checks.ts";
 import { randomBytes } from "node:crypto";
 import { WIPED } from "../db/queries.ts";
@@ -545,6 +547,37 @@ export function createApp(deps: WebDeps): Hono<Env> {
     repo.updateApplication(id, { note });
     repo.addEvent(id, c.get("role"), "note", note);
     return c.redirect(`/applications/${id}?done=note`, 303);
+  });
+
+  // ── Summary: numbers per group (counts only) ──────────────────────────────
+
+  app.get("/summary", async (c) => {
+    const period: Period = isPeriod(c.req.query("period")) ? (c.req.query("period") as Period) : "all";
+    const since = periodStart(period, repo.now());
+    const apps = repo.listApplications(undefined, -1).filter((a) => !since || a.requestedAt >= since);
+    const closed = apps.filter((a) => !isOpen(a.state)).map((a) => a.id);
+    const actions = repo.endingActions(closed);
+    const deadline = settings.timing().replyDeadlineHours;
+    const { total, groups } = summarize(apps.map((a) => ({ app: a, ending: isOpen(a.state) ? undefined : howItEnded(a, actions.get(a.id) ?? [], deadline) })));
+    // Names: as set up in Settings, else as WhatsApp calls the group (if connected), else a short ID.
+    const known = groupCache?.groups ?? [];
+    const labels = groupLabels(groups.map((g) => ({ jid: g.jid, name: settings.groups.get(g.jid)?.name ?? known.find((k) => k.jid === g.jid)?.name })));
+    const entries = repo.listBlacklist();
+    const lastHitAt = entries.map((e) => e.lastHitAt ?? "").sort().at(-1) || null;
+    return c.html(
+      summaryPage(ctx(c), {
+        period,
+        total,
+        groups: groups.map((g) => ({ ...g, label: labels.get(g.jid) ?? g.jid, screened: settings.groups.isEnabled(g.jid) })),
+        blacklist: {
+          entries: entries.length,
+          phones: entries.filter((e) => e.kind === "phone").length,
+          andrewIds: entries.filter((e) => e.kind === "andrew_id").length,
+          hits: entries.reduce((n, e) => n + (e.hits ?? 0), 0),
+          lastHitAt,
+        },
+      }),
+    );
   });
 
   // ── Blacklist ──────────────────────────────────────────────────────────────
