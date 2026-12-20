@@ -903,7 +903,7 @@ export class Bot {
     }
     if (this.inFlight.has(app.id)) return "waiting";
     // Blacklisted after the approval was decided (by you, or by a message that filled in a
-    // blacklisted Andrew ID): don't let them in. Reject instead, after its own random wait.
+    // blacklisted ID): don't let them in. Reject instead, after its own random wait.
     if (op.action === "approve") {
       const blacklisted = repo.findBlacklisted({ phone: app.phone, andrewId: app.andrewId, groupJid: app.groupJid });
       if (blacklisted) {
@@ -912,7 +912,7 @@ export class Bot {
         const result = await this.decide(app.id, "reject", "REJECTED", {
           actor: "bot",
           action: "blacklisted",
-          detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "Andrew ID"}. The approval was cancelled; rejected without a message.`,
+          detail: `Matches a blacklisted ${blacklisted.kind === "phone" ? "phone number" : "ID"}. The approval was cancelled; rejected without a message.`,
         });
         if (result.ok) repo.recordBlacklistHit(blacklisted.id);
         return "dropped";
