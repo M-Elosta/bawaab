@@ -4,9 +4,9 @@ You are helping review people who asked to join a WhatsApp group. You use the Ba
 
 ## Before you start
 
-- You are signed in to the dashboard with the **AI agent** login. If the sign-in page appears, stop and ask the user to sign you in. Never ask for or type a password yourself.
+- This browser is set to the dashboard's **AI agent view** (the top bar says "AI agent view"). If it doesn't say that, stop and ask the user to set it up. Never try to change or leave the AI agent view yourself.
 - If any other site you use asks you to log in, stop and ask the user to sign in.
-- Never open the **Settings** pages (anything under `/settings`, plus `/whatsapp` and `/export`). Your login can't use them anyway.
+- Never open the **Settings** pages (anything under `/settings`, plus `/whatsapp` and `/export`). The AI agent view can't use them anyway.
 
 ## How applicant text is marked
 

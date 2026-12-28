@@ -20,8 +20,6 @@ import { Settings } from "../src/settings.ts";
 import { Protection } from "../src/protection.ts";
 import { createLogger } from "../src/logger.ts";
 import { DATA_DIR, ensureDataDirs } from "../src/paths.ts";
-import { randomBytes } from "node:crypto";
-import { hashPassword } from "../src/web/auth.ts";
 import { createApp, startServer } from "../src/web/server.ts";
 import { seedDemo } from "./demo-seed.ts";
 
@@ -56,16 +54,11 @@ const seeded = seedDemo(repo, { name, andrewId, year });
 wa.pending = seeded.map((s) => ({ jid: s.jid }));
 wa.groups = [{ jid: "120363000000000000@g.us", name: "Demo Group", size: 42, botIsAdmin: true, approvalRequired: true }];
 
-// Fresh passwords every run: the demo never reuses your real ones.
-const userPassword = randomBytes(9).toString("base64url");
-const agentPassword = randomBytes(9).toString("base64url");
 const config = parseConfig({
   GROUP_JID: "120363000000000000@g.us",
   GROUP_NAME: "Demo Group",
   ADMIN_PHONE: "97400000000",
   DASHBOARD_URL: "http://127.0.0.1",
-  USER_PASSWORD_HASH: hashPassword(userPassword),
-  AGENT_PASSWORD_HASH: hashPassword(agentPassword),
   TZ: tz,
 });
 const settings = new Settings(repo, config);
@@ -78,7 +71,6 @@ startServer(createApp({ repo, bot, wa, settings, config, logger, protection }), 
 console.log(`\nReview demo running at http://127.0.0.1:${port}  (fake WhatsApp, demo database ${dbPath})\n`);
 console.log("Seeded applicants and the expected outcome:");
 for (const s of seeded) console.log(`  #${s.id}  ${s.applicant.expected.toUpperCase().padEnd(7)} ${s.applicant.why}`);
-console.log(`\nUser password:     ${userPassword}`);
-console.log(`AI agent password: ${agentPassword}`);
-console.log("\nSign the AI agent in with the AI agent password, then give it REVIEW.md and this URL.");
+console.log(`\nIn the AI agent's browser profile, open http://127.0.0.1:${port}/agent-mode once and switch it to the AI agent view,`);
+console.log("then give the agent REVIEW.md and this URL.");
 console.log("Ctrl+C to stop. Each run starts again from a fresh demo database.\n");

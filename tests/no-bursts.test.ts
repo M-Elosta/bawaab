@@ -52,7 +52,7 @@ describe("the 15 Dec scenario", () => {
     }
     expect(t.wa.sent).toEqual([]);
     const status = await (await t.web().request("/status")).text();
-    expect(status).toContain("Sending paused until you press Start sending.");
+    expect(status).toContain("Sending waits for you to press Start sending.");
     expect(status).toContain("Waiting messages (6): about when each would go out");
     expect(status).toContain('<form method="post" action="/status/start"><button type="submit" class="primary">Start sending</button>');
     expect(await (await t.web("agent").request("/status")).text()).not.toContain('action="/status/start"');

@@ -326,9 +326,9 @@ export class Protection implements SendGuard {
 
   /** A few words for the top bar while sending is paused, or undefined. */
   pauseLabel(): string | undefined {
-    if (this.gate) return "waiting for Start sending";
-    if (this.manualOff) return "sending off";
-    if (this.paused) return "sending paused (ban risk)";
+    if (this.gate) return "Press Start sending";
+    if (this.paused) return "Sending paused";
+    if (this.manualOff) return "Sending off";
     return undefined;
   }
 

@@ -143,7 +143,7 @@ describe("actions", () => {
     expect(body).toContain('<form method="post" action="/applications/1/action">');
     expect(body).toContain("<h1>Confirm: Approve: Applicant #1</h1>");
     expect(body).toContain('name="note" value="Directory match"');
-    expect(body).toContain("<dt>Signed in as</dt><dd>User</dd>");
+    expect(body).toContain("<dt>Done as</dt><dd>User</dd>");
     expect(body).not.toContain("Ahmed Ali");
   });
 

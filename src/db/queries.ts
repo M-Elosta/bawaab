@@ -994,40 +994,6 @@ export class Repo {
     }));
   }
 
-  // ── Sessions (dashboard logins) ──────────────────────────────────────────
-
-  createSession(tokenHash: string, role: "user" | "agent", expiresAt: string): void {
-    this.db.prepare("INSERT INTO sessions (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash, role, this.nowIso(), expiresAt);
-  }
-
-  /** The role of a valid (not expired) session, or undefined. */
-  findSession(tokenHash: string): "user" | "agent" | undefined {
-    const row = this.db.prepare("SELECT role FROM sessions WHERE token_hash = ? AND expires_at > ?").get(tokenHash, this.nowIso()) as
-      | { role: "user" | "agent" }
-      | undefined;
-    return row?.role;
-  }
-
-  deleteSession(tokenHash: string): void {
-    this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
-  }
-
-  /**
-   * Sign everyone out when the dashboard passwords change. `fingerprint` comes from the
-   * password hashes in .env: a new password, or removing the AI agent login, ends the
-   * old sessions instead of leaving them valid for up to 7 days.
-   */
-  resetSessionsIfPasswordsChanged(fingerprint: string): boolean {
-    if (this.getMeta("password_fingerprint") === fingerprint) return false;
-    const signedOut = this.db.prepare("DELETE FROM sessions").run().changes > 0;
-    this.setMeta("password_fingerprint", fingerprint);
-    return signedOut;
-  }
-
-  deleteExpiredSessions(): number {
-    return this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(this.nowIso()).changes;
-  }
-
   // ── Imports waiting for confirmation ─────────────────────────────────────
 
   addPendingImport(kind: "blacklist" | "settings", payload: unknown): number {

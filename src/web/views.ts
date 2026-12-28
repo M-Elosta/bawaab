@@ -8,7 +8,7 @@ import type { LinkState } from "../bot/whatsapp.ts";
 import type { BlacklistEntry } from "../core/blacklist.ts";
 import { ACTOR_LABELS, isOpen, STATE_LABELS, type DashboardAction, type Role, type State } from "../core/states.ts";
 import type { HistoryLine } from "../core/history.ts";
-import { formatLocal } from "../core/time.ts";
+import { formatClock, formatLocal } from "../core/time.ts";
 import { DONE_FILTER_LABELS, type Ending } from "../core/outcome.ts";
 import type { FormField } from "../core/form.ts";
 import { WIPED, type Application, type FieldEdit, type StoredMessage } from "../db/queries.ts";
@@ -17,12 +17,14 @@ type Html = ReturnType<typeof html>;
 
 export interface PageContext {
   tz: string;
-  /** Who is signed in. Undefined on the login page. */
+  /** Who is using the dashboard: the user, or a browser switched to the AI agent view. Undefined on error pages before that is known. */
   role?: Role | undefined;
   /** WhatsApp connection state, for the status badge. */
   linkState?: LinkState | undefined;
-  /** What's switched off or paused while connected (for the badge), e.g. ["sending off", "replies off"]. */
+  /** What's switched off or paused while connected (for the badge), most important first, e.g. ["Sending off", "Replies off"]. */
   halted?: string[] | undefined;
+  /** Nothing goes out until then (ISO): the wait after every connect, restart or Start sending. */
+  holdUntil?: string | undefined;
   /** Applications waiting on a decision (Needs review + Needs a human). */
   waiting?: number | undefined;
   /** This page load's untrusted-text marker code, on pages that show applicant text. */
@@ -55,7 +57,7 @@ header .brand img { width: 24px; height: 24px; border-radius: .3rem; }
 nav.main a { text-decoration: none; padding: .25rem .6rem; margin-right: .15rem; border-radius: 1rem; display: inline-block; }
 nav.main a:hover { background: #ffffff1f; }
 nav.main a[aria-current="page"] { background: #ffffff2e; font-weight: bold; }
-header .right { margin-left: auto; font-size: .9rem; }
+header .right { margin-left: auto; font-size: .9rem; min-width: 0; }
 header .right > * { display: inline-block; margin-left: .5rem; vertical-align: middle; }
 header form { margin: 0; }
 header form button { background: none; border: 1px solid #fff8; color: #fff; padding: .15rem .55rem; margin: 0; font-size: .85rem; border-radius: 1rem; cursor: pointer; width: auto; }
@@ -83,11 +85,15 @@ ul.facts { margin: .2rem 0 0; padding-inline-start: 1.1rem; }
 ul.facts li { margin: .2rem 0; }
 
 .badge { display: inline-block; min-width: 1.4em; padding: 0 .4em; border-radius: 1em; background: #d32f2f; color: #fff; font-size: .8rem; font-weight: bold; text-align: center; }
-.bot { display: inline-block; padding: .1rem .55rem; border-radius: 1em; font-size: .85rem; font-weight: bold; white-space: nowrap; }
-.bot.ok { background: #2e7d32; color: #fff; }
-.bot.warn { background: #f9a825; color: #1a1a1a; }
-.bot.down { background: #d32f2f; color: #fff; }
+.bot { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; padding: .1rem .55rem; border-radius: 1em; font-size: .85rem; font-weight: bold; white-space: nowrap; text-decoration: none; }
+a.bot:hover { filter: brightness(1.08); }
+header .bot.ok, .bot.ok { background: #2e7d32; color: #fff; }
+header .bot.warn, .bot.warn { background: #f9a825; color: #1a1a1a; }
+header .bot.down, .bot.down { background: #d32f2f; color: #fff; }
+.agent-view { background: #ffffff2e; border-radius: 1em; padding: .1rem .55rem; font-size: .8rem; white-space: nowrap; }
 .role { opacity: .85; }
+
+img, svg, video { max-width: 100%; }
 
 /* Page */
 main { padding: 1rem; max-width: 64rem; margin: 0 auto; }
@@ -182,11 +188,13 @@ details summary { cursor: pointer; font-weight: bold; margin: 1rem 0 .5rem; }
 /* Phones */
 @media (max-width: 40rem) {
   /* The bar stays at the top while you scroll, so the menu is always one tap away (top right). */
-  header { padding: .45rem .7rem; flex-wrap: nowrap; position: sticky; top: 0; z-index: 20; justify-content: space-between; }
+  /* One row that always fits the screen: the logo and the menu keep their size, the bot's state gets what's left (cut short with "..." if it must). */
+  header { padding: .45rem .7rem; flex-wrap: nowrap; position: sticky; top: 0; z-index: 20; justify-content: space-between; gap: .5rem; }
   header .wide { display: none !important; }
-  header .right { margin-left: auto; margin-right: .6rem; }
+  header .brand { flex: 0 0 auto; }
+  header .right { flex: 0 1 auto; margin-left: auto; margin-right: 0; display: flex; justify-content: flex-end; overflow: hidden; }
   header .right > * { margin-left: 0; }
-  details.menu { display: block; }
+  details.menu { display: block; flex: 0 0 auto; }
   details.menu summary { min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: .2rem; }
   details.menu .panel { position: fixed; top: 3.6rem; right: .6rem; left: auto; width: min(18rem, calc(100vw - 1.2rem)); }
   details.menu .panel nav a { min-height: 48px; display: flex; align-items: center; font-size: 1.05rem; }
@@ -233,12 +241,45 @@ function navLink(ctx: PageContext, href: string, label: Html | string): Html {
   return html`<a href="${href}"${section(ctx.path) === href ? html` aria-current="page"` : ""}>${label}</a>`;
 }
 
-/** Connected isn't the same as running: a pause or a switch turned off shows too. */
-function botBadge(state: LinkState | undefined, halted: string[] = []): Html {
-  if (state === "connected" && halted.length > 0) return html`<span class="bot warn" role="status">Bot connected: ${halted.join(", ")}</span>`;
-  if (state === "connected") return html`<span class="bot ok" role="status">Bot running</span>`;
-  if (state === "connecting") return html`<span class="bot warn" role="status">Bot reconnecting</span>`;
-  return html`<span class="bot down" role="status">Bot offline</span>`;
+/**
+ * The bot's state in the top bar, short enough for a phone, and a link to Status
+ * where it's explained. Connected isn't the same as sending: a pause, a switch
+ * turned off, or the wait after every reconnect shows too.
+ */
+export function botBadge(ctx: Pick<PageContext, "linkState" | "halted" | "holdUntil" | "tz">): Html {
+  const halted = ctx.halted ?? [];
+  let cls = "down";
+  let text: string;
+  let full: string;
+  if (ctx.linkState === "connected" && halted.length > 0) {
+    cls = "warn";
+    text = halted.length > 1 ? `${halted[0]} +${halted.length - 1}` : halted[0]!;
+    full = `Bot connected: ${halted.join(", ")}`;
+  } else if (ctx.linkState === "connected" && ctx.holdUntil) {
+    cls = "warn";
+    const at = formatClock(ctx.holdUntil, ctx.tz);
+    text = `Sending from ${at}`;
+    full = `Bot connected. After every reconnect nothing goes out for a while: sending starts at about ${at}`;
+  } else if (ctx.linkState === "connected") {
+    cls = "ok";
+    text = full = "Bot running";
+  } else if (ctx.linkState === "connecting") {
+    cls = "warn";
+    text = "Reconnecting";
+    full = "Bot reconnecting to WhatsApp";
+  } else if (ctx.linkState === "waiting_for_link") {
+    text = "Not linked";
+    full = "Bot not linked to WhatsApp: scan the QR code";
+  } else if (ctx.linkState === "logged_out") {
+    text = "Logged out";
+    full = "WhatsApp logged the bot out: link it again";
+  } else if (ctx.linkState === "stopped") {
+    text = "Bot stopped";
+    full = "The WhatsApp connection stopped";
+  } else {
+    text = full = "Bot offline";
+  }
+  return html`<a class="bot ${cls}" href="/status" title="${full}" aria-label="${full}. Open Status">${text}</a>`;
 }
 
 export function layout(title: string, ctx: PageContext, body: Html, opts: { refreshSeconds?: number } = {}): Html {
@@ -266,16 +307,14 @@ ${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshS
     ctx.role
       ? html`<nav class="main wide" aria-label="Main">${navLinks(ctx)}</nav>
   <span class="right">
-    ${botBadge(ctx.linkState, ctx.halted)}
-    <span class="role wide">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</span>
-    <form method="post" action="/logout" class="wide"><button type="submit">Log out</button></form>
+    ${botBadge(ctx)}
+    ${ctx.role === "agent" ? html`<span class="agent-view wide">AI agent view</span>` : ""}
   </span>
   <details class="menu">
       <summary aria-label="Menu">☰${ctx.waiting ? html` <span class="badge">${ctx.waiting}</span>` : ""}</summary>
       <div class="panel">
         <nav aria-label="Main">${navLinks(ctx)}</nav>
-        <p class="role">Signed in as ${ctx.role === "user" ? "User" : "AI agent"}</p>
-        <form method="post" action="/logout"><button type="submit">Log out</button></form>
+        ${ctx.role === "agent" ? html`<p class="role">AI agent view</p>` : ""}
       </div>
   </details>`
       : ""
@@ -296,21 +335,19 @@ export function message(notice?: string, error?: string): Html {
   }`;
 }
 
-// ── Login ────────────────────────────────────────────────────────────────────
+// ── AI agent view ────────────────────────────────────────────────────────────
 
-export function loginPage(ctx: PageContext, data: { next: string; error?: string | undefined }): Html {
+export function agentModePage(ctx: PageContext): Html {
   return layout(
-    "Sign in",
+    "AI agent view",
     ctx,
-    html`<h1>Sign in</h1>
-${message(undefined, data.error)}
-<form method="post" action="/login">
-  <input type="hidden" name="next" value="${data.next}">
-  <label for="password">Password</label>
-  <input id="password" name="password" type="password" required autocomplete="current-password" autofocus>
-  <p><button type="submit" class="primary">Sign in</button></p>
-</form>
-<p class="hint">Use the user password, or the AI agent password for a browser AI agent.</p>`,
+    html`<h1>AI agent view</h1>
+<section class="card">
+<p>Use this once, in the browser profile your AI agent uses, never in your own. After that, this browser gets the agent's limited rights: it can read applications and status, approve, mark "Needs a human" and add notes, but not change settings, blacklist, message applicants or link WhatsApp (and reject only if you allow it in Settings).</p>
+<p>There is no button to switch back, so the agent can't switch itself back either. To end it, clear this site's cookies in that browser profile.</p>
+<p class="hint">This keeps the agent from doing too much by mistake. It doesn't stop people: anyone who can reach the dashboard can open it in another browser with full access.</p>
+<form method="post" action="/agent-mode"><button type="submit" class="primary">Switch this browser to the AI agent view</button></form>
+</section>`,
   );
 }
 
@@ -695,7 +732,7 @@ export function confirmPage(
 ${action === "approve" && app.state === "WAITING_REPLY" ? html`<p class="notice" role="status">They haven't answered the form here yet. Approving lets them in anyway, and anything still waiting to be sent to them (the opener or the form) is cancelled.</p>` : ""}
 <dl class="fields">
   <dt>Applicant</dt><dd>${applicantLabel(app)}, ${STATE_LABELS[app.state]}</dd>
-  <dt>Signed in as</dt><dd>${ctx.role === "agent" ? "AI agent" : "User"}</dd>
+  <dt>Done as</dt><dd>${ctx.role === "agent" ? "AI agent" : "User"}</dd>
   <dt>${action === "needs_human" ? "Reason" : "Note"}</dt><dd dir="auto">${data.note || "(none)"}</dd>
 </dl>
 ${action === "approve" && data.approvedMessage ? html`<p>The group's approved message will be sent to them:</p><pre class="preview" dir="auto">${data.approvedMessage}</pre>` : ""}

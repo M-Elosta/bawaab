@@ -15,6 +15,8 @@ This continues `docs/PLAN.md` (M0 to M9 are done). Built in order, one milestone
 
 ## M10: Accounts, roles and the top bar
 
+> Changed in Dec 2026: the passwords and sessions are gone (Tailscale is the lock, as in `docs/PLAN.md`). The AI agent's role now comes from a browser switched to the AI agent view on `/agent-mode`, and the top bar's bot badge links to Status.
+
 1. **Two logins: user and AI agent.** One password each, stored only as hashes in `.env` (`USER_PASSWORD_HASH`, `AGENT_PASSWORD_HASH`), made with `npm run hash-password`. `:` separators in the hash, not `$`.
    - A normal HTML login form, not browser basic auth (its popup blocks browser agents).
    - Sessions stored in the database (only a hash of the token). Cookie: HttpOnly, Secure, SameSite=Strict, 7 days.

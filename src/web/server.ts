@@ -1,7 +1,7 @@
 // The dashboard: routes, CSRF check, security headers.
 import { serve, type ServerType } from "@hono/node-server";
 import { Hono, type Context } from "hono";
-import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { getCookie, setCookie } from "hono/cookie";
 import type { Bot } from "../bot/handlers.ts";
 import QRCode from "qrcode";
 import { latest, MAX_SEND_ATTEMPTS, NEXT_COLD_KEY, NEXT_WARM_KEY, nextDueAt, sentTodayCount } from "../bot/outbox.ts";
@@ -51,7 +51,7 @@ import { advancedTimingChanged, validateTiming } from "../core/timing.ts";
 import { formatDeadline, joinText, parseOpeners, parseStoredTexts, validateTexts } from "../core/texts.ts";
 import { cannotSwitchOn, filterGroups, groupLabels } from "../core/grouplist.ts";
 import { isStaticPath, STATIC_FILES } from "./static.ts";
-import { hashToken, LoginLimiter, newSessionToken, roleForPassword, safeNext, SESSION_COOKIE, SESSION_DAYS } from "./auth.ts";
+import { AGENT_COOKIE, AGENT_COOKIE_DAYS, isAllowedHost, roleFromCookie } from "./auth.ts";
 import { TransitionError, type Repo } from "../db/queries.ts";
 import type { Logger } from "../logger.ts";
 import {
@@ -85,7 +85,7 @@ import {
   confirmPage,
   errorPage,
   homePage,
-  loginPage,
+  agentModePage,
   type PageContext,
 } from "./views.ts";
 
@@ -96,14 +96,9 @@ export interface WebDeps {
   protection?: Protection | undefined;
   wa: WhatsApp;
   settings: Settings;
-  config: Pick<
-    Config,
-    "TZ" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY" | "USER_PASSWORD_HASH" | "AGENT_PASSWORD_HASH"
-  >;
+  config: Pick<Config, "TZ" | "LAT" | "LNG" | "FAJR_OFFSET_MINUTES" | "MAX_MESSAGES_PER_DAY" | "DASHBOARD_URL">;
   logger: Logger;
-  /** Wrong-password slowdown. Tests pass their own. */
-  limiter?: LoginLimiter;
-  /** Set the cookie's Secure flag (default true). */
+  /** Set the AI agent cookie's Secure flag (default true). */
   secureCookies?: boolean;
 }
 
@@ -152,16 +147,27 @@ function str(value: unknown, max = 2000): string {
 
 export function createApp(deps: WebDeps): Hono<Env> {
   const { repo, bot, wa, settings, config, logger } = deps;
-  const limiter = deps.limiter ?? new LoginLimiter();
   const app = new Hono<Env>();
   const ctx = (c: Context<Env>): PageContext => {
     const role = c.get("role");
     if (!role) return { tz: config.TZ, path: c.req.path };
     const counts = repo.countByState();
-    const halted = [deps.protection?.pauseLabel(), settings.receivingOff() ? "replies off" : undefined].filter((x): x is string => !!x);
-    return { tz: config.TZ, path: c.req.path, role, linkState: wa.linkStatus().state, halted, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
+    const halted = [deps.protection?.pauseLabel(), settings.receivingOff() ? "Replies off" : undefined].filter((x): x is string => !!x);
+    const hold = deps.protection?.allBlockedUntil();
+    const holdUntil = hold && hold > repo.now() ? hold.toISOString() : undefined;
+    return { tz: config.TZ, path: c.req.path, role, linkState: wa.linkStatus().state, halted, holdUntil, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
   };
   const perms = (): Permissions => ({ agentMayReject: repo.getMeta("agent_may_reject") === "1" });
+
+  // DNS rebinding: only answer to the names the dashboard is really reached by.
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host") ?? new URL(c.req.url).host;
+    if (!isAllowedHost(host, config.DASHBOARD_URL)) {
+      logger.warn({ host: host.slice(0, 100) }, "refused a request for an unknown host name");
+      return c.text("Forbidden: open the dashboard at its own address.", 403);
+    }
+    await next();
+  });
 
   app.use("*", async (c, next) => {
     if (c.req.method !== "GET" && c.req.method !== "HEAD") {
@@ -195,18 +201,12 @@ export function createApp(deps: WebDeps): Hono<Env> {
     app.get(path, (c) => c.body(file.body, 200, { "Content-Type": file.type }));
   }
 
-  // ── Login ──────────────────────────────────────────────────────────────────
+  // ── Who is using it ────────────────────────────────────────────────────────
 
-  // Every page except /login needs a session. The role comes from the session.
+  // No sign-in: anyone who can reach the dashboard (the server itself, Tailscale) is the user.
+  // A browser switched to the AI agent view on /agent-mode gets the agent's limited rights.
   app.use("*", async (c, next) => {
-    if (c.req.path === "/login" || isStaticPath(c.req.path)) return next();
-    const token = getCookie(c, SESSION_COOKIE);
-    const role = token ? repo.findSession(hashToken(token)) : undefined;
-    if (!role) {
-      const url = new URL(c.req.url);
-      return c.redirect(`/login?next=${encodeURIComponent(url.pathname + url.search)}`, 303);
-    }
-    c.set("role", role);
+    c.set("role", roleFromCookie(getCookie(c, AGENT_COOKIE)));
     return next();
   });
 
@@ -217,51 +217,24 @@ export function createApp(deps: WebDeps): Hono<Env> {
     }
     return next();
   };
-  for (const path of ["/whatsapp", "/whatsapp/*", "/settings", "/settings/*", "/export", "/export/*", "/import", "/import/*"]) app.use(path, userOnly);
+  for (const path of ["/whatsapp", "/whatsapp/*", "/settings", "/settings/*", "/export", "/export/*", "/import", "/import/*", "/agent-mode"]) app.use(path, userOnly);
 
-  app.get("/login", (c) => {
-    const token = getCookie(c, SESSION_COOKIE);
-    const next = safeNext(c.req.query("next"));
-    if (token && repo.findSession(hashToken(token))) return c.redirect(next, 303);
-    return c.html(loginPage(ctx(c), { next }));
-  });
+  // Old bookmarks and home-screen apps from when there was a sign-in page.
+  app.get("/login", (c) => c.redirect("/", 303));
 
-  app.post("/login", async (c) => {
-    const body = await c.req.parseBody();
-    const next = safeNext(str(body.next, 500));
-    const wait = limiter.waitMs();
-    if (wait > 0) {
-      return c.html(loginPage(ctx(c), { next, error: `Too many wrong passwords. Wait ${Math.ceil(wait / 1000)} seconds and try again.` }), 429);
-    }
-    const role = roleForPassword(typeof body.password === "string" ? body.password.slice(0, 500) : "", {
-      user: config.USER_PASSWORD_HASH,
-      agent: config.AGENT_PASSWORD_HASH,
-    });
-    if (!role) {
-      limiter.fail();
-      logger.warn("wrong dashboard password");
-      return c.html(loginPage(ctx(c), { next, error: "Wrong password." }), 401);
-    }
-    limiter.succeed();
-    repo.deleteExpiredSessions();
-    const token = newSessionToken();
-    repo.createSession(hashToken(token), role, addDays(repo.now(), SESSION_DAYS).toISOString());
-    setCookie(c, SESSION_COOKIE, token, {
+  // Switch this browser to the AI agent view (once, in the agent's own browser profile).
+  app.get("/agent-mode", (c) => c.html(agentModePage(ctx(c))));
+  app.post("/agent-mode", (c) => {
+    setCookie(c, AGENT_COOKIE, "1", {
       httpOnly: true,
       secure: deps.secureCookies ?? true,
       sameSite: "Strict",
       path: "/",
-      maxAge: SESSION_DAYS * 24 * 3600,
+      maxAge: AGENT_COOKIE_DAYS * 24 * 3600,
     });
-    logger.info({ role }, "signed in to the dashboard");
-    return c.redirect(next, 303);
-  });
-
-  app.post("/logout", (c) => {
-    const token = getCookie(c, SESSION_COOKIE);
-    if (token) repo.deleteSession(hashToken(token));
-    deleteCookie(c, SESSION_COOKIE, { path: "/", secure: deps.secureCookies ?? true });
-    return c.redirect("/login", 303);
+    repo.addEvent(null, "user", "agent_mode_on", "A browser was switched to the AI agent view");
+    logger.info("a browser was switched to the AI agent view");
+    return c.redirect("/", 303);
   });
 
   app.onError((err, c) => {
