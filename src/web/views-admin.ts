@@ -327,7 +327,8 @@ export function whatsappPage(
 <form method="get" action="/whatsapp/confirm">
   <input type="hidden" name="action" value="unlink">
   <button type="submit" class="danger">Unlink this WhatsApp</button>
-</form>`;
+</form>
+<p class="hint">Only to change the bot's phone or start over: unlinking logs this number out of Bawwab and deletes the saved login, so you'd have to scan a new QR code. If it's only offline, use Reconnect instead (it shows here when the connection stops).</p>`;
   } else if (link.state === "waiting_for_link") {
     body = html`<p>Not linked yet. On the bot's phone: <strong>WhatsApp &gt; Settings &gt; Linked devices &gt; Link a device</strong>, then scan this code.</p>
 <div class="qr">${d.qrSvg ? raw(d.qrSvg) : html`<p>Waiting for a QR code...</p>`}</div>
@@ -609,7 +610,7 @@ export function timingPage(
     <summary>All timing settings ${d.advancedChanged ? html`<span class="tag">Changed from the defaults</span>` : ""}</summary>
     <p class="hint">For each range, a fresh random value is picked every time, so the bot's timing never looks automated. No wait is ever zero. Big numbers are fine: 600 minutes is 10 hours, 2880 minutes is 2 days.</p>
     ${rangeInputs("afterConnectMin", "After linking a phone, reconnecting, restarting, Start sending or turning sending back on: nothing goes out for (minutes)", t.afterConnectMin)}
-    <p class="hint">Now ${formatMinutes(t.afterConnectMin.min)} to ${formatMinutes(t.afterConnectMin.max)}. Then the first message waits a little more (see "When sending starts again" below), and the rest go one by one.</p>
+    <p class="hint">Now ${formatMinutes(t.afterConnectMin.min)} to ${formatMinutes(t.afterConnectMin.max)}. After a short blip (offline under 2 minutes), a tenth of this. Then the first message waits a little more (see "When sending starts again" below), and the rest go one by one.</p>
     ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
     <p class="hint">Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</p>
     ${rangeInputs("morningMin", "Opener, reply, approval or rejection that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
