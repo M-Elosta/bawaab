@@ -17,6 +17,8 @@ import type { Logger } from "../logger.ts";
 import type { WhatsApp } from "./whatsapp.ts";
 
 export const MAX_SEND_ATTEMPTS = 5;
+/** The first wait after a failed send; it doubles with each failure. */
+export const FAIL_BACKOFF_MS = 10 * 60_000;
 
 export type OutboxStep = "sent" | "idle" | "waiting" | "quiet" | "paused" | "held" | "capped" | "offline" | "failed" | "skipped";
 
@@ -269,7 +271,10 @@ export class OutboxWorker {
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       guard?.onSendFailed?.(error);
-      repo.markFailed(msg.id, error);
+      // Not again right away: each try shows "typing..." to them again and counts as a
+      // warning sign. 10 minutes, then 20, 40, 80 (capped at 6 hours).
+      const backoffMs = Math.min(FAIL_BACKOFF_MS * 2 ** msg.attempts, 6 * 3_600_000);
+      repo.markFailed(msg.id, error, new Date(repo.now().getTime() + backoffMs).toISOString());
       if (msg.applicationId !== null) repo.addEvent(msg.applicationId, "bot", "message_failed", `${msg.kind}: ${error}`);
       logger.warn({ outboxId: msg.id, attempts: msg.attempts + 1, error }, "send failed");
       return "failed";

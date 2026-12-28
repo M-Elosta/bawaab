@@ -63,7 +63,10 @@ describe("pages", () => {
   });
 
   it("application page: facts, checks, then applicant text only between this page's markers", async () => {
-    const { app, id } = await withApplication();
+    const { app, id, t } = await withApplication(undefined, {}, "agent");
+    // The notice about the markers is for the AI agent; the user's page explains the dashed boxes instead.
+    const userBody = await (await t.web().request(`/applications/${id}`)).text();
+    expect(userBody).not.toContain("Applicant text only ever appears");
     const body = await (await app.request(`/applications/${id}`)).text();
     const code = /Applicant text only ever appears between two ⟦([A-Z0-9]{10})⟧ markers/.exec(body)?.[1];
     expect(code).toBeDefined();
@@ -86,17 +89,18 @@ describe("pages", () => {
         from = i + piece.length;
       }
     }
-    expect(body).toContain(">Approve</button>");
-    expect(body).toContain(">Reject</button>");
-    expect(body).not.toContain("Reject and blacklist</button>");
-    expect(body).toContain(">Needs a human</button>");
-    expect(body).toContain(">Message applicant</button>");
+    expect(userBody).toContain(">Approve</button>");
+    expect(userBody).toContain(">Reject</button>");
+    expect(userBody).not.toContain("Reject and blacklist</button>");
+    expect(userBody).toContain(">Needs a human</button>");
+    expect(userBody).toContain(">Message applicant</button>");
+    expect(userBody).toContain('<a href="#decide">Jump to the decision</a>');
     expect(body).not.toContain("directory");
     expect(body).toContain('<details>\n<summary>History');
   });
 
   it("uses a fresh marker code on every page load", async () => {
-    const { app, id } = await withApplication();
+    const { app, id } = await withApplication(undefined, {}, "agent");
     const code = async () => /between two ⟦([A-Z0-9]{10})⟧ markers/.exec(await (await app.request(`/applications/${id}`)).text())?.[1];
     expect(await code()).not.toBe(await code());
   });
@@ -141,9 +145,9 @@ describe("actions", () => {
     const body = await res.text();
     expect(res.status).toBe(200);
     expect(body).toContain('<form method="post" action="/applications/1/action">');
-    expect(body).toContain("<h1>Confirm: Approve: Applicant #1</h1>");
+    expect(body).toContain("<h1>Approve Applicant #1?</h1>");
     expect(body).toContain('name="note" value="Directory match"');
-    expect(body).toContain("<dt>Signed in as</dt><dd>User</dd>");
+    expect(body).toContain("<dt>Decided by</dt><dd>You</dd>");
     expect(body).not.toContain("Ahmed Ali");
   });
 
@@ -343,7 +347,7 @@ describe("tabs, search and bulk approve", () => {
       expect(body, q).toContain(">Applicant #1</a>");
       expect(body.slice(body.indexOf("<table"))).not.toContain("Ahmed");
     }
-    expect(await (await t.web().request("/?tab=review&q=nobody")).text()).toContain("No applications here.");
+    expect(await (await t.web().request("/?tab=review&q=nobody")).text()).toContain("No applications match this search.");
   });
 
   it("Done tab with an outcome filter", async () => {
@@ -352,7 +356,7 @@ describe("tabs, search and bulk approve", () => {
     await t.runDecisions();
     expect(await (await t.web().request("/?tab=done")).text()).toContain(">Applicant #1</a>");
     expect(await (await t.web().request("/?tab=done&done=APPROVED")).text()).toContain(">Applicant #1</a>");
-    expect(await (await t.web().request("/?tab=done&done=REJECTED")).text()).toContain("No applications here.");
+    expect(await (await t.web().request("/?tab=done&done=REJECTED")).text()).toContain("No applications match this search.");
   });
 
   it("bulk approve: tick several, one confirm page, then each is approved", async () => {
@@ -362,7 +366,7 @@ describe("tabs, search and bulk approve", () => {
       await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: jid, action: "created" });
     }
     await t.flush();
-    for (const jid of ["1@lid", "2@lid", "3@lid"]) await t.bot.handleText({ fromJid: jid, text: "Name: X Y\nAndrew ID: xy1\nGraduation year: 2027" });
+    for (const [i, jid] of ["1@lid", "2@lid", "3@lid"].entries()) await t.bot.handleText({ fromJid: jid, text: `Name: X Y\nAndrew ID: xy${i + 1}\nGraduation year: 2027` });
     t.advance(10 * 60_000);
     await t.bot.processQuiet();
     const web = t.web("agent");
@@ -384,5 +388,23 @@ describe("tabs, search and bulk approve", () => {
       [2, "APPROVED", "agent"],
       [3, "NEEDS_REVIEW", null],
     ]);
+  });
+
+  it("bulk approve in the AI agent view skips anyone with a warning (here: the same ID as someone else)", async () => {
+    const t = setup();
+    for (const jid of ["1@lid", "2@lid"]) {
+      t.wa.pending.push({ jid });
+      await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: jid, action: "created" });
+    }
+    await t.flush();
+    for (const jid of ["1@lid", "2@lid"]) await t.bot.handleText({ fromJid: jid, text: "Name: X Y\nAndrew ID: xy1\nGraduation year: 2027" });
+    t.advance(10 * 60_000);
+    await t.bot.processQuiet();
+    const res = await t.web("agent").request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2&note=checked" });
+    expect(await res.text()).toContain("it has a warning");
+    expect(t.repo.pendingGroupOps()).toHaveLength(0);
+    // The user still can.
+    const user = await t.web().request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2" });
+    expect(await user.text()).toContain("Decided 2 of 2.");
   });
 });

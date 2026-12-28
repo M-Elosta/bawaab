@@ -73,8 +73,8 @@ export const STATE_LABELS: Readonly<Record<State, string>> = {
 };
 
 // Who did something. Stored in events.actor and applications.decided_by.
-// user = the owner or an admin, signed in with the user password.
-// agent = a browser AI agent, signed in with the agent password.
+// user = the owner or an admin: anyone who opens the dashboard (there is no sign-in).
+// agent = a browser AI agent, in a browser switched to the AI agent view.
 export const ACTORS = ["bot", "user", "agent", "whatsapp"] as const;
 export type Actor = (typeof ACTORS)[number];
 
@@ -82,7 +82,7 @@ export function isActor(value: unknown): value is Actor {
   return typeof value === "string" && (ACTORS as readonly string[]).includes(value);
 }
 
-/** Who can sign in to the dashboard. */
+/** Who uses the dashboard: the user, or a browser in the AI agent view. */
 export const ROLES = ["user", "agent"] as const;
 export type Role = (typeof ROLES)[number];
 

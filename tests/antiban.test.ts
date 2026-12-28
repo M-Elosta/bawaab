@@ -247,11 +247,22 @@ describe("typing and read receipts", () => {
     expect(t.scheduled).toEqual([]);
   });
 
-  it("doesn't read messages in the quiet hours: a little after they end", async () => {
+  it("doesn't read messages in the quiet hours: a random while after they end, so the night's messages aren't all read in one minute", async () => {
     const t = setup({ start: "2026-12-10T21:00:00.000Z" }); // 00:00 in Qatar
     await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
     await t.bot.handleText({ fromJid: "1@lid", text: "hi", ref: { id: "m1" } });
-    expect(t.scheduled[0]?.ms).toBe(8 * 60 * MIN + 30_000); // 08:00 plus 30 s
+    // 08:00, plus the "after the quiet hours" wait (5 to 180 minutes; the middle with this test's random), plus 30 s.
+    expect(t.scheduled[0]?.ms).toBe(8 * 60 * MIN + 93 * MIN + 30_000);
+  });
+
+  it("marks nothing read while sending is held", async () => {
+    const t = setup();
+    await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: "1@lid", action: "created" });
+    await t.bot.handleText({ fromJid: "1@lid", text: "hi", ref: { id: "m1" } });
+    t.protection.setSending(false);
+    await t.runScheduled();
+    expect(t.scheduled).toHaveLength(0);
+    expect(t.wa.reads).toEqual([]);
   });
 });
 

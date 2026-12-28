@@ -1,5 +1,5 @@
 // HTML for the status, WhatsApp linking and group settings pages.
-// These pages are for the user only: the server refuses them to the AI agent login. Every value is escaped by Hono's `html` template.
+// These pages are for the user only: the server refuses them to the AI agent view. Every value is escaped by Hono's `html` template.
 import { html, raw } from "hono/html";
 import type { GroupInfo, LinkState, LinkStatus } from "../bot/whatsapp.ts";
 import { formatPairingCode } from "../bot/whatsapp.ts";
@@ -132,12 +132,41 @@ function switchesSection(ctx: PageContext, s: SwitchesData | undefined): Html {
 
 const RISK_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", critical: "Critical" };
 
+/**
+ * The top of Status: what the bot is doing right now and whether anything needs
+ * you, in plain words. The badge in the top bar links here.
+ */
+function rightNowSection(ctx: PageContext, d: StatusData): Html {
+  const p = d.protection;
+  const lines: Html[] = [];
+  const state = d.link.state;
+  if (state === "connecting") {
+    lines.push(html`<p class="warning" role="status"><strong>Reconnecting to WhatsApp.</strong> This usually takes a few seconds; this page reloads itself. Nothing is lost: messages, approvals and rejections wait. Once it's back, nothing goes out for a random while (see below).</p>`);
+  } else if (state === "waiting_for_link") {
+    lines.push(html`<p class="warning" role="alert"><strong>Not linked to WhatsApp.</strong> ${ctx.role === "user" ? html`<a href="/whatsapp">Scan the QR code</a> to link the bot's phone.` : "The user has to link the bot's phone."}</p>`);
+  } else if (state === "logged_out" || state === "stopped") {
+    lines.push(html`<p class="error" role="alert"><strong>${state === "logged_out" ? "WhatsApp logged the bot out." : "The WhatsApp connection stopped."}</strong> ${d.link.reason ?? ""} ${ctx.role === "user" ? html`<a href="/whatsapp">Fix it on the WhatsApp page</a>.` : ""}</p>`);
+  }
+  if (p?.gate) lines.push(gateSection(ctx, p, d.switches?.afterConnectMin));
+  if (p?.pausedAt) lines.push(html`<p class="warning" role="alert"><strong>Sending paused because of the ban risk</strong> since ${formatLocal(p.pausedAt, ctx.tz)}. See Ban protection below.</p>`);
+  if (d.switches?.sendingOff) lines.push(html`<p class="warning" role="status"><strong>Sending is turned off</strong> (Switches below).</p>`);
+  if (d.switches?.receivingOffSince) lines.push(html`<p class="warning" role="status"><strong>Replies are turned off</strong> (Switches below).</p>`);
+  // Only when nothing else holds sending: otherwise "it starts by itself" wouldn't be true.
+  if (state === "connected" && !p?.gate && !p?.pausedAt && !d.switches?.sendingOff && p?.reconnectHoldUntil) {
+    lines.push(html`<p class="notice" role="status"><strong>Connected. Sending starts at about ${formatClock(p.reconnectHoldUntil, ctx.tz)}.</strong> After every reconnect, restart or Start sending, nothing goes out for a random ${
+      d.switches?.afterConnectMin ? `${d.switches.afterConnectMin.min} to ${d.switches.afterConnectMin.max} minutes` : "while"
+    } (a tenth of that after a blip of under 2 minutes), on purpose, so the bot looks less like a bot. Nothing to do: it starts by itself.</p>`);
+  }
+  if (lines.length === 0 && state === "connected") lines.push(html`<p class="notice" role="status"><strong>Running.</strong> Nothing needs you here.</p>`);
+  return html`<section class="card"><h2>Right now</h2>${lines}</section>`;
+}
+
 /** After a new link or a logout: sending waits for "Start sending". */
 function gateSection(ctx: PageContext, p: ProtectionStatus | undefined, afterConnectMin?: { min: number; max: number }): Html {
   if (!p?.gate) return html``;
-  return html`<p class="warning" role="alert"><strong>Sending paused until you press Start sending.</strong> ${
+  return html`<p class="warning" role="alert"><strong>Sending waits for ${ctx.role === "agent" ? "the user" : "you"} to press Start sending.</strong> ${
     p.gate.reason === "new_link" ? "A phone was linked" : "WhatsApp logged the bot out"
-  } at ${formatLocal(p.gate.since, ctx.tz)}. Nothing goes out (messages, approvals, rejections) until then. Check the waiting messages below first.</p>
+  } at ${formatLocal(p.gate.since, ctx.tz)}, so the bot holds everything (messages, approvals, rejections) until you say go. This is on purpose after every new link, even of the same phone. Check the waiting messages under Outbox first.</p>
 ${
   ctx.role === "user"
     ? html`<form method="post" action="/status/start"><button type="submit" class="primary">Start sending</button></form>
@@ -210,6 +239,7 @@ export function statusPage(ctx: PageContext, d: StatusData): Html {
     ctx,
     html`<h1>Status</h1>
 ${message(d.notice, d.error)}
+${rightNowSection(ctx, d)}
 ${switchesSection(ctx, d.switches)}
 <section class="card"><h2>WhatsApp</h2>
 <dl class="fields">
@@ -246,7 +276,6 @@ ${ctx.role === "user" ? html`<p><a href="/settings">Change which groups are scre
 </section>
 
 <section class="card"><h2>Outbox</h2>
-${gateSection(ctx, d.protection, d.switches?.afterConnectMin)}
 <dl class="fields">
   ${d.outbox.quietUntil ? html`<dt>Quiet hours</dt><dd>Quiet hours until ${formatClock(d.outbox.quietUntil, ctx.tz)}</dd>` : ""}
   <dt>Messages waiting</dt><dd>${d.outbox.waiting}</dd>
@@ -278,6 +307,9 @@ ${protectionSection(ctx, d.protection, d.groupOps)}
   <dt>Last run</dt><dd>${d.daily.lastRun ?? "never"}</dd>
   <dt>Next run</dt><dd>${d.daily.nextRun === "due" ? "now (as soon as WhatsApp is connected)" : d.daily.nextRun}</dd>
 </dl></section>`,
+    // While reconnecting, look again soon so the page shows when it's back.
+    // To plain /status, so a one-time notice ("Sending started") doesn't come back with every reload.
+    d.link.state === "connecting" ? { refreshSeconds: 10, refreshUrl: "/status" } : {},
   );
 }
 
@@ -295,7 +327,8 @@ export function whatsappPage(
 <form method="get" action="/whatsapp/confirm">
   <input type="hidden" name="action" value="unlink">
   <button type="submit" class="danger">Unlink this WhatsApp</button>
-</form>`;
+</form>
+<p class="hint">Only to change the bot's phone or start over: unlinking logs this number out of Bawwab and deletes the saved login, so you'd have to scan a new QR code. If it's only offline, use Reconnect instead (it shows here when the connection stops).</p>`;
   } else if (link.state === "waiting_for_link") {
     body = html`<p>Not linked yet. On the bot's phone: <strong>WhatsApp &gt; Settings &gt; Linked devices &gt; Link a device</strong>, then scan this code.</p>
 <div class="qr">${d.qrSvg ? raw(d.qrSvg) : html`<p>Waiting for a QR code...</p>`}</div>
@@ -577,7 +610,7 @@ export function timingPage(
     <summary>All timing settings ${d.advancedChanged ? html`<span class="tag">Changed from the defaults</span>` : ""}</summary>
     <p class="hint">For each range, a fresh random value is picked every time, so the bot's timing never looks automated. No wait is ever zero. Big numbers are fine: 600 minutes is 10 hours, 2880 minutes is 2 days.</p>
     ${rangeInputs("afterConnectMin", "After linking a phone, reconnecting, restarting, Start sending or turning sending back on: nothing goes out for (minutes)", t.afterConnectMin)}
-    <p class="hint">Now ${formatMinutes(t.afterConnectMin.min)} to ${formatMinutes(t.afterConnectMin.max)}. Then the first message waits a little more (see "When sending starts again" below), and the rest go one by one.</p>
+    <p class="hint">Now ${formatMinutes(t.afterConnectMin.min)} to ${formatMinutes(t.afterConnectMin.max)}. After a short blip (offline under 2 minutes), a tenth of this. Then the first message waits a little more (see "When sending starts again" below), and the rest go one by one.</p>
     ${rangeInputs("openerDelayMin", "Opener: after a join request from someone who hasn't written (minutes)", t.openerDelayMin)}
     <p class="hint">Now ${formatMinutes(t.openerDelayMin.min)} to ${formatMinutes(t.openerDelayMin.max)}. If they write first, there's no opener.</p>
     ${rangeInputs("morningMin", "Opener, reply, approval or rejection that would fall in the quiet hours: this long after they end instead (minutes)", t.morningMin)}
@@ -663,6 +696,9 @@ export function agentPage(ctx: PageContext, d: { agentMayReject: boolean; notice
   <p class="hint">Off by default: the agent can only approve or mark "Needs a human". Blacklisting always stays with the user.</p>
   <p><button type="submit" class="primary">Save AI agent setting</button></p>
 </form>
+</section>
+<section class="card"><h2>The agent's browser</h2>
+<p>There is no sign-in. To give your AI agent its limited rights, open <a href="/agent-mode">AI agent view</a> once in the browser profile the agent uses (never your own) and switch it there.</p>
 </section>`,
   );
 }

@@ -166,7 +166,10 @@ describe("export", () => {
     t.wa.pending.push({ jid: "1@lid" });
     await t.bot.decide(1, "approve", "APPROVED", { actor: "user", action: "approved" });
     await t.runDecisions();
-    const csv = await (await web.request("/export/decisions.csv?ok=1")).text();
+    // A link can't start it (only the warning page's form, from the dashboard itself).
+    expect((await web.request("/export/decisions.csv?ok=1")).status).toBe(303);
+    expect((await web.request("/export/decisions.csv", { method: "POST", headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    const csv = await (await web.request("/export/decisions.csv", { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).text();
     expect(csv).toContain("1,120363000000000000@g.us,Test Group,APPROVED");
     expect(csv).toContain("Ahmed Ali,aali,2027");
     expect(csv).not.toContain("secret story");

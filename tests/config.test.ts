@@ -4,7 +4,6 @@ import { ConfigError, formatConfigSummary, maskPhone, parseConfig } from "../src
 const HASH = "scrypt:16384:8:1:AAAAAAAAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 
 const valid = {
-  USER_PASSWORD_HASH: HASH,
   GROUP_JID: "120363000000000000@g.us",
   GROUP_NAME: "Test Group",
   ADMIN_PHONE: "97412345678",
@@ -68,12 +67,11 @@ describe("parseConfig", () => {
     expect(formatConfigSummary(c)).toContain("not set");
   });
 
-  it("requires the user password hash and checks both hash formats", () => {
-    const { USER_PASSWORD_HASH: _u, ...rest } = valid;
-    expect(errorOf(rest)).toContain("USER_PASSWORD_HASH: is required");
-    expect(errorOf({ ...valid, USER_PASSWORD_HASH: "hunter2" })).toContain("USER_PASSWORD_HASH: must be a hash");
-    expect(errorOf({ ...valid, AGENT_PASSWORD_HASH: "$2b$10$abc" })).toContain("AGENT_PASSWORD_HASH:");
-    expect(parseConfig({ ...valid, AGENT_PASSWORD_HASH: HASH }).AGENT_PASSWORD_HASH).toBe(HASH);
+  it("ignores the old dashboard password lines (there is no sign-in any more)", () => {
+    const c = parseConfig({ ...valid, USER_PASSWORD_HASH: HASH, AGENT_PASSWORD_HASH: "anything" });
+    expect(c).not.toHaveProperty("USER_PASSWORD_HASH");
+    expect(c).not.toHaveProperty("AGENT_PASSWORD_HASH");
+    expect(formatConfigSummary(c)).toContain("sign-in:      none");
   });
 
   it("rejects a group JID that is not a group", () => {

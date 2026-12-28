@@ -70,6 +70,8 @@ describe("anti-ban migrations keep existing data unchanged", () => {
     fill(db);
     const before = snapshot(db);
     migrate(db);
+    // The old login sessions are the one table that goes (018: no sign-in any more).
+    delete before.sessions;
     const after = snapshot(db, before);
     expect(Object.keys(after)).toEqual(Object.keys(before));
     for (const table of Object.keys(before)) expect(after[table], table).toEqual(before[table]);

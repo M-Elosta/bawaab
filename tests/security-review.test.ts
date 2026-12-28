@@ -4,7 +4,6 @@
 // every waiting application, and a password change signs everyone out.
 import { describe, expect, it } from "vitest";
 import { MAX_STORED_MESSAGES, NUDGE_TEXT } from "../src/bot/handlers.ts";
-import { passwordFingerprint } from "../src/web/auth.ts";
 import { GROUP, HOUR, setup } from "./helpers.ts";
 
 const LID = "111111111111111@lid";
@@ -86,17 +85,3 @@ describe("limits", () => {
   });
 });
 
-describe("dashboard sessions", () => {
-  it("a changed password, or a removed AI agent login, signs everyone out", () => {
-    const t = setup();
-    const before = passwordFingerprint({ USER_PASSWORD_HASH: "a", AGENT_PASSWORD_HASH: "b" });
-    t.repo.resetSessionsIfPasswordsChanged(before);
-    t.repo.createSession("token-1", "agent", new Date(t.clock.now.getTime() + 24 * HOUR).toISOString());
-    // Same passwords: nothing happens.
-    expect(t.repo.resetSessionsIfPasswordsChanged(before)).toBe(false);
-    expect(t.repo.findSession("token-1")).toBe("agent");
-    // Agent login removed from .env: the agent's old session ends.
-    expect(t.repo.resetSessionsIfPasswordsChanged(passwordFingerprint({ USER_PASSWORD_HASH: "a" }))).toBe(true);
-    expect(t.repo.findSession("token-1")).toBeUndefined();
-  });
-});

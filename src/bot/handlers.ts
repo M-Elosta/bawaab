@@ -191,6 +191,13 @@ export class Bot {
         logger.info({ applicationId: here.id }, "join request for someone who already has an open application in this group, ignoring");
         return;
       }
+      // Already decided, with the approval or rejection still waiting its turn for WhatsApp
+      // (a blacklisted request, rejected on arrival): the same request again after a reconnect.
+      const decided = repo.findAwaitingWhatsApp([event.requesterJid, event.phoneJid], phone).find((a) => sameGroup(a.groupJid, event.groupJid));
+      if (decided) {
+        logger.info({ applicationId: decided.id }, "join request already decided, waiting to go to WhatsApp, ignoring");
+        return;
+      }
       const blacklisted = repo.findBlacklisted({ phone, groupJid: event.groupJid });
       if (blacklisted) {
         repo.recordBlacklistHit(blacklisted.id);
@@ -303,6 +310,24 @@ export class Bot {
       }
     }
     if (list.some((m) => matches(app, m))) {
+      // Our own approval reached WhatsApp just before the connection dropped (its answer
+      // was lost, so it was waiting to try again): finish it as ours, with its message.
+      const op = this.deps.repo.pendingGroupOpFor(app.id);
+      if (op && op.action === "approve" && op.targetState === "APPROVED") {
+        const { repo } = this.deps;
+        repo.finishGroupOp(op.id, "done", "already in the group after a reconnect");
+        try {
+          repo.transition(app.id, "APPROVED", { actor: op.actor, action: op.eventAction, detail: op.detail, ...(op.note ? { fields: { note: op.note } } : {}) });
+        } catch (err) {
+          if (err instanceof TransitionError) return "unchanged";
+          throw err;
+        }
+        if (op.message) {
+          repo.enqueue({ kind: "approved", toJid: app.requesterJid, body: op.message, applicationId: app.id });
+          repo.addEvent(app.id, op.actor, "message_queued", "The approved message was queued");
+        }
+        return "approved";
+      }
       return this.safeTransition(app.id, "APPROVED", "whatsapp", "approved_in_whatsapp", "An admin approved the request inside WhatsApp")
         ? "approved"
         : "unchanged";
@@ -560,19 +585,26 @@ export class Bot {
 
   /**
    * Mark an applicant's message as read like a person would: after a bell-curve
-   * delay (5 to 55 seconds by default, centred on 30), never instantly, and not
-   * during the quiet hours (then a little after they end).
+   * delay (5 to 55 seconds by default, centred on 30), never instantly. Not during
+   * the quiet hours: a night message is read a random while after they end (the
+   * "after the quiet hours" range on the Timing page), so the night's messages are
+   * spread over the morning, not all read in the same minute. Nothing is marked
+   * read while sending is held (paused, switched off, waiting for Start sending, or
+   * the wait after a connect).
    */
   private scheduleRead(msg: IncomingText): void {
     if (msg.ref === undefined) return;
     const { repo, wa, config, settings, logger } = this.deps;
-    const read = settings.timing().readDelaySec;
-    const delayMs = Math.round(gaussianBetween(read.min, read.max, this.random) * 1000);
+    const timing = settings.timing();
+    const delayMs = Math.round(gaussianBetween(timing.readDelaySec.min, timing.readDelaySec.max, this.random) * 1000);
     const now = repo.now();
-    const quietEnd = quietHoursEnd(new Date(now.getTime() + delayMs), config.TZ, settings.timing().quietHours);
-    const at = quietEnd ? quietEnd.getTime() + delayMs : now.getTime() + delayMs;
+    const quietEnd = quietHoursEnd(new Date(now.getTime() + delayMs), config.TZ, timing.quietHours);
+    const at = quietEnd ? quietEnd.getTime() + pick(timing.morningMin, this.random) * 60_000 + delayMs : now.getTime() + delayMs;
     const schedule = this.deps.schedule ?? ((ms: number, fn: () => void) => void setTimeout(fn, ms).unref());
     schedule(at - now.getTime(), () => {
+      const p = this.deps.protection;
+      const hold = p?.allBlockedUntil?.();
+      if (p?.pausedReason() || (hold && hold > repo.now()) || !wa.isConnected()) return;
       wa.markRead(msg.ref).catch((err: unknown) => logger.debug({ err: err instanceof Error ? err.message : String(err) }, "could not mark as read"));
     });
   }
@@ -905,7 +937,11 @@ export class Bot {
     // Blacklisted after the approval was decided (by you, or by a message that filled in a
     // blacklisted ID): don't let them in. Reject instead, after its own random wait.
     if (op.action === "approve") {
-      const blacklisted = repo.findBlacklisted({ phone: app.phone, andrewId: app.andrewId, groupJid: app.groupJid });
+      // The ID as it is now, and every ID it was before a reviewer edited it: an edit
+      // (for example on an applicant's "please correct my ID") must not hide a blacklisted one.
+      const idFields = new Set(this.deps.settings.groups.formFor(app.groupJid).filter((f) => f.type === "andrew_id").map((f) => f.id));
+      const ids = [app.andrewId, ...repo.listFieldEdits(app.id).filter((e) => idFields.has(e.fieldId)).flatMap((e) => [e.oldValue, e.newValue])];
+      const blacklisted = [...new Set(ids)].map((andrewId) => repo.findBlacklisted({ phone: app.phone, andrewId, groupJid: app.groupJid })).find((b) => !!b);
       if (blacklisted) {
         repo.finishGroupOp(op.id, "dropped");
         repo.addEvent(app.id, "bot", "group_op_dropped", "approve: they are on the blacklist now");

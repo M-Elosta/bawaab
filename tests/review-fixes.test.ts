@@ -296,19 +296,30 @@ describe("P1: catching up after every reconnect", () => {
     expect(runs).toBe(3);
   });
 
-  it("never runs two at once", async () => {
+  it("never runs two at once, and a connect during a run makes it run once more afterwards", async () => {
     const { CatchUp } = await import("../src/bot/catch-up.ts");
     let runs = 0;
+    let active = 0;
+    let most = 0;
     let finish: () => void = () => undefined;
     const catchUp = new CatchUp(() => {
       runs++;
-      return new Promise<void>((resolve) => (finish = resolve));
+      active++;
+      most = Math.max(most, active);
+      return new Promise<void>((resolve) => (finish = () => (active--, resolve())));
     });
     const first = catchUp.onConnected();
-    await catchUp.onConnected(); // a connect while the first is still running
+    // Two quick reconnects while the first is still running (its calls may have hit the old connection).
+    await catchUp.onConnected();
+    await catchUp.onConnected();
+    expect(runs).toBe(1);
+    finish();
+    await new Promise((r) => setImmediate(r));
+    expect(runs).toBe(2); // once more, not twice more
     finish();
     await first;
-    expect(runs).toBe(1);
+    expect(runs).toBe(2);
+    expect(most).toBe(1);
   });
 
   it("a failed catch-up doesn't stop the next one", async () => {
@@ -344,7 +355,7 @@ describe("P2: the top bar says when the bot is connected but not running", () =>
 
   it("shows Bot running only when nothing is switched off or paused", async () => {
     const t = setup();
-    expect(await page(t)).toContain('<span class="bot ok" role="status">Bot running</span>');
+    expect(await page(t)).toContain('<a class="bot ok" href="/status" title="Bot running" aria-label="Bot running. Open Status">Bot running</a>');
   });
 
   it("shows sending switched off", async () => {
@@ -352,20 +363,28 @@ describe("P2: the top bar says when the bot is connected but not running", () =>
     t.protection.setSending(false);
     const html = await page(t);
     expect(html).not.toContain("Bot running");
-    expect(html).toContain('<span class="bot warn" role="status">Bot connected: sending off</span>');
+    expect(html).toContain('<a class="bot warn" href="/status" title="Bot connected: Sending off" aria-label="Bot connected: Sending off. Open Status">Sending off</a>');
   });
 
   it("shows replies switched off, and both together", async () => {
     const t = setup();
     t.settings.setReceiving(false);
-    expect(await page(t)).toContain("Bot connected: replies off");
+    expect(await page(t)).toContain(">Replies off</a>");
     t.protection.setSending(false);
-    expect(await page(t)).toContain("Bot connected: sending off, replies off");
+    // Short enough for a phone: the first, and how many more. All of them on hover and for screen readers.
+    const both = await page(t);
+    expect(both).toContain('title="Bot connected: Sending off, Replies off"');
+    expect(both).toContain(">Sending off +1</a>");
   });
 
   it("shows the wait for Start sending after a new link", async () => {
     const t = setup();
     t.protection.onNewLink();
-    expect(await page(t)).toContain("Bot connected: waiting for Start sending");
+    const html = await page(t);
+    expect(html).toContain(">Press Start sending</a>");
+    // Status explains it at the top, with the button.
+    expect(html.indexOf("Right now")).toBeLessThan(html.indexOf("Switches"));
+    expect(html).toContain("Sending waits for you to press Start sending.");
+    expect(html.indexOf('action="/status/start"')).toBeLessThan(html.indexOf("Switches"));
   });
 });

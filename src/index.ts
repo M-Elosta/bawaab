@@ -4,7 +4,7 @@ import { Bot } from "./bot/handlers.ts";
 import { ChatLabeler } from "./bot/labels.ts";
 import { OutboxWorker } from "./bot/outbox.ts";
 import { BaileysWhatsApp } from "./bot/whatsapp-baileys.ts";
-import { ConfigError, formatConfigSummary, parseConfig, type Config } from "./config.ts";
+import { ConfigError, formatConfigSummary, parseConfig, retiredKeysIn, type Config } from "./config.ts";
 import { openDb } from "./db/connection.ts";
 import { Repo } from "./db/queries.ts";
 import { createLogger } from "./logger.ts";
@@ -15,7 +15,6 @@ import { Protection } from "./protection.ts";
 import { pick } from "./core/timing.ts";
 import { Settings } from "./settings.ts";
 import { createApp, startServer } from "./web/server.ts";
-import { passwordFingerprint } from "./web/auth.ts";
 
 let config: Config;
 try {
@@ -31,10 +30,14 @@ console.log(formatConfigSummary(config));
 
 ensureDataDirs();
 const logger = createLogger();
+// A promise that fails with nobody waiting for it (for example inside a Baileys event)
+// is logged instead of ending the program in the middle of a send.
+process.on("unhandledRejection", (err) => logger.error({ err }, "unhandled promise rejection"));
 const repo = new Repo(openDb(DB_PATH));
 logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "database ready");
-// A changed dashboard password (or a removed AI agent login) signs everyone out.
-if (repo.resetSessionsIfPasswordsChanged(passwordFingerprint(config))) logger.warn("dashboard passwords changed: everyone was signed out");
+// The dashboard has no passwords any more: say so if .env still has them.
+const retired = retiredKeysIn(process.env);
+if (retired.length) logger.info({ keys: retired }, "these .env lines are no longer used (the dashboard has no sign-in): you can delete them");
 
 let bot: Bot | undefined;
 let settings: Settings | undefined;
@@ -61,7 +64,8 @@ const wa = new BaileysWhatsApp({
     },
     onText: (message) => bot?.handleText(message),
     // Anti-ban: warning signs for the ban-risk score, and WhatsApp's reach-out lock (463).
-    onDisconnected: (statusCode) => protection?.onDisconnected(statusCode),
+    // Where the link stood when it dropped: an unscanned QR code timing out is no warning sign.
+    onDisconnected: (statusCode) => protection?.onDisconnected(statusCode, wa.linkStatus().state),
     onReachoutLock: (update) => protection?.onReachoutLock(update),
     // WhatsApp Business chat labels created, renamed or deleted (on the phone too).
     onLabelEdit: (edit) => labeler?.onLabelEdit(edit),

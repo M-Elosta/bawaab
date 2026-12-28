@@ -377,6 +377,27 @@ export class Repo {
     ).map(toApplication);
   }
 
+  /**
+   * This person's applications (any state) whose approval or rejection is still
+   * waiting to go to WhatsApp. A request rejected on arrival (blacklisted) is closed
+   * here but still pending in WhatsApp until its reject runs.
+   */
+  findAwaitingWhatsApp(jids: readonly (string | null | undefined)[], phone?: string | null): Application[] {
+    const list = jids.filter((j): j is string => !!j);
+    if (list.length === 0 && !phone) return [];
+    const placeholders = list.map(() => "?").join(",") || "NULL";
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM applications
+           WHERE (requester_jid IN (${placeholders}) OR (? IS NOT NULL AND phone = ?))
+             AND id IN (SELECT application_id FROM group_ops WHERE done_at IS NULL)
+           ORDER BY id`,
+        )
+        .all(...list, phone ?? null, phone ?? null) as Row[]
+    ).map(toApplication);
+  }
+
   /** WAITING_REPLY applications whose quiet period after the last message has ended. */
   listQuietDone(): Application[] {
     return (
@@ -826,8 +847,11 @@ export class Repo {
     this.db.prepare("UPDATE outbox SET sent_at = ?, sending_at = NULL, attempts = attempts + 1, last_error = NULL WHERE id = ?").run(this.nowIso(), id);
   }
 
-  markFailed(id: number, error: string): void {
-    this.db.prepare("UPDATE outbox SET sending_at = NULL, attempts = attempts + 1, last_error = ? WHERE id = ?").run(error.slice(0, 500), id);
+  /** A send failed: try again no earlier than `retryAt` (ISO), if given. */
+  markFailed(id: number, error: string, retryAt?: string): void {
+    this.db
+      .prepare("UPDATE outbox SET sending_at = NULL, attempts = attempts + 1, last_error = ?, not_before = COALESCE(?, not_before) WHERE id = ?")
+      .run(error.slice(0, 500), retryAt ?? null, id);
   }
 
   /**
@@ -992,40 +1016,6 @@ export class Repo {
       actor: r.actor as "user" | "agent",
       at: r.at as string,
     }));
-  }
-
-  // ── Sessions (dashboard logins) ──────────────────────────────────────────
-
-  createSession(tokenHash: string, role: "user" | "agent", expiresAt: string): void {
-    this.db.prepare("INSERT INTO sessions (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash, role, this.nowIso(), expiresAt);
-  }
-
-  /** The role of a valid (not expired) session, or undefined. */
-  findSession(tokenHash: string): "user" | "agent" | undefined {
-    const row = this.db.prepare("SELECT role FROM sessions WHERE token_hash = ? AND expires_at > ?").get(tokenHash, this.nowIso()) as
-      | { role: "user" | "agent" }
-      | undefined;
-    return row?.role;
-  }
-
-  deleteSession(tokenHash: string): void {
-    this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
-  }
-
-  /**
-   * Sign everyone out when the dashboard passwords change. `fingerprint` comes from the
-   * password hashes in .env: a new password, or removing the AI agent login, ends the
-   * old sessions instead of leaving them valid for up to 7 days.
-   */
-  resetSessionsIfPasswordsChanged(fingerprint: string): boolean {
-    if (this.getMeta("password_fingerprint") === fingerprint) return false;
-    const signedOut = this.db.prepare("DELETE FROM sessions").run().changes > 0;
-    this.setMeta("password_fingerprint", fingerprint);
-    return signedOut;
-  }
-
-  deleteExpiredSessions(): number {
-    return this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(this.nowIso()).changes;
   }
 
   // ── Imports waiting for confirmation ─────────────────────────────────────
