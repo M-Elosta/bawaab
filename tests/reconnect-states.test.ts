@@ -15,7 +15,7 @@ describe("reconnect states", () => {
     expect(html).toContain(">Reconnecting</a>");
     expect(html).toContain("Reconnecting to WhatsApp.");
     expect(html).toContain("Nothing is lost");
-    expect(html).toContain('<meta http-equiv="refresh" content="10">');
+    expect(html).toContain('<meta http-equiv="refresh" content="10;url=/status">');
   });
 
   it("back online: the wait after a connect shows its end time instead of a plain Bot running", async () => {

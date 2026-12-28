@@ -362,7 +362,7 @@ describe("tabs, search and bulk approve", () => {
       await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: jid, action: "created" });
     }
     await t.flush();
-    for (const jid of ["1@lid", "2@lid", "3@lid"]) await t.bot.handleText({ fromJid: jid, text: "Name: X Y\nAndrew ID: xy1\nGraduation year: 2027" });
+    for (const [i, jid] of ["1@lid", "2@lid", "3@lid"].entries()) await t.bot.handleText({ fromJid: jid, text: `Name: X Y\nAndrew ID: xy${i + 1}\nGraduation year: 2027` });
     t.advance(10 * 60_000);
     await t.bot.processQuiet();
     const web = t.web("agent");
@@ -384,5 +384,23 @@ describe("tabs, search and bulk approve", () => {
       [2, "APPROVED", "agent"],
       [3, "NEEDS_REVIEW", null],
     ]);
+  });
+
+  it("bulk approve in the AI agent view skips anyone with a warning (here: the same ID as someone else)", async () => {
+    const t = setup();
+    for (const jid of ["1@lid", "2@lid"]) {
+      t.wa.pending.push({ jid });
+      await t.bot.handleJoinRequest({ groupJid: GROUP, requesterJid: jid, action: "created" });
+    }
+    await t.flush();
+    for (const jid of ["1@lid", "2@lid"]) await t.bot.handleText({ fromJid: jid, text: "Name: X Y\nAndrew ID: xy1\nGraduation year: 2027" });
+    t.advance(10 * 60_000);
+    await t.bot.processQuiet();
+    const res = await t.web("agent").request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2&note=checked" });
+    expect(await res.text()).toContain("it has a warning");
+    expect(t.repo.pendingGroupOps()).toHaveLength(0);
+    // The user still can.
+    const user = await t.web().request("/bulk-approve", { method: "POST", headers: SAME, body: "id=1&id=2" });
+    expect(await user.text()).toContain("Decided 2 of 2.");
   });
 });

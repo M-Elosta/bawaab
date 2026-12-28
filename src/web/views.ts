@@ -97,6 +97,8 @@ img, svg, video { max-width: 100%; }
 
 /* Page */
 main { padding: 1rem; max-width: 64rem; margin: 0 auto; }
+/* Long words, links or IDs in notes, messages and errors wrap instead of widening the page. */
+main p, main li, main dd, .notice, .error, .warning { overflow-wrap: anywhere; }
 h1 { font-size: 1.6rem; margin: .4rem 0 .8rem; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; }
 h2 { font-size: 1.2rem; margin: 1.4rem 0 .6rem; }
 h3 { font-size: 1rem; margin: 1.1rem 0 .4rem; }
@@ -180,8 +182,8 @@ p.sentence input { width: 5rem; display: inline-block; }
 .code { font-size: 2rem; font-family: ui-monospace, monospace; letter-spacing: .15em; }
 ul.types { font-size: .9rem; color: #333; padding-inline-start: 1.2rem; }
 ol.history { padding-inline-start: 1.4rem; }
-ol.history .detail { color: #444; }
-pre.preview { white-space: pre-wrap; background: #fff; border: 1px solid var(--line); border-radius: .4rem; padding: .6rem; font-family: inherit; }
+ol.history .detail { color: #444; overflow-wrap: anywhere; }
+pre.preview { white-space: pre-wrap; overflow-wrap: anywhere; background: #fff; border: 1px solid var(--line); border-radius: .4rem; padding: .6rem; font-family: inherit; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 details summary { cursor: pointer; font-weight: bold; margin: 1rem 0 .5rem; }
 
@@ -282,7 +284,7 @@ export function botBadge(ctx: Pick<PageContext, "linkState" | "halted" | "holdUn
   return html`<a class="bot ${cls}" href="/status" title="${full}" aria-label="${full}. Open Status">${text}</a>`;
 }
 
-export function layout(title: string, ctx: PageContext, body: Html, opts: { refreshSeconds?: number } = {}): Html {
+export function layout(title: string, ctx: PageContext, body: Html, opts: { refreshSeconds?: number; refreshUrl?: string } = {}): Html {
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -296,7 +298,7 @@ export function layout(title: string, ctx: PageContext, body: Html, opts: { refr
 <meta name="apple-mobile-web-app-title" content="Bawwab">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshSeconds}">` : ""}
+${opts.refreshSeconds ? html`<meta http-equiv="refresh" content="${opts.refreshSeconds}${opts.refreshUrl ? `;url=${opts.refreshUrl}` : ""}">` : ""}
 <title>${pageTitle(title, ctx.waiting)}</title>
 <style>${raw(CSS)}</style>
 </head>
@@ -348,6 +350,20 @@ export function agentModePage(ctx: PageContext): Html {
 <p class="hint">This keeps the agent from doing too much by mistake. It doesn't stop people: anyone who can reach the dashboard can open it in another browser with full access.</p>
 <form method="post" action="/agent-mode"><button type="submit" class="primary">Switch this browser to the AI agent view</button></form>
 </section>`,
+  );
+}
+
+export function agentModeCheckPage(ctx: PageContext, ok: boolean): Html {
+  return layout(
+    "AI agent view",
+    ctx,
+    ok
+      ? html`<h1>AI agent view</h1>
+<p class="notice" role="status">This browser is now in the AI agent view. The top bar says so on every page.</p>
+<p><a href="/">Go to the applications</a></p>`
+      : html`<h1>AI agent view</h1>
+<p class="error" role="alert">This browser didn't keep the setting, so it still has full access. Open the dashboard at its HTTPS address (your DASHBOARD_URL) in this browser and try again, and check that it allows cookies for this site.</p>
+<p><a href="/agent-mode">Try again</a></p>`,
   );
 }
 
@@ -778,7 +794,8 @@ export function bulkConfirmPage(ctx: PageContext, data: { apps: Application[]; g
     ctx,
     html`<h1>Confirm: approve ${data.apps.length} applicant(s)</h1>
 ${message(undefined, data.error)}
-<p>This approves each join request in WhatsApp, one after another. Each group's approved message is sent if it's switched on.</p>
+<p>This approves each one. Each goes to WhatsApp after its own random wait (never instant, never in the quiet hours), within WhatsApp's limit of 3 per 10 minutes. Each group's approved message is sent if it's switched on.</p>
+${ctx.role === "agent" ? html`<p class="hint">Any of them with a warning (same ID or phone as someone else, or close to the blacklist) is skipped: open it and review it on its own.</p>` : ""}
 <ul>${data.apps.map((a) => html`<li>${applicantLabel(a)} (<span dir="auto">${data.groupName(a.groupJid)}</span>)</li>`)}</ul>
 <form method="post" action="/bulk-approve">
   ${data.apps.map((a) => html`<input type="hidden" name="id" value="${a.id}">`)}

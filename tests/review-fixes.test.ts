@@ -296,19 +296,30 @@ describe("P1: catching up after every reconnect", () => {
     expect(runs).toBe(3);
   });
 
-  it("never runs two at once", async () => {
+  it("never runs two at once, and a connect during a run makes it run once more afterwards", async () => {
     const { CatchUp } = await import("../src/bot/catch-up.ts");
     let runs = 0;
+    let active = 0;
+    let most = 0;
     let finish: () => void = () => undefined;
     const catchUp = new CatchUp(() => {
       runs++;
-      return new Promise<void>((resolve) => (finish = resolve));
+      active++;
+      most = Math.max(most, active);
+      return new Promise<void>((resolve) => (finish = () => (active--, resolve())));
     });
     const first = catchUp.onConnected();
-    await catchUp.onConnected(); // a connect while the first is still running
+    // Two quick reconnects while the first is still running (its calls may have hit the old connection).
+    await catchUp.onConnected();
+    await catchUp.onConnected();
+    expect(runs).toBe(1);
+    finish();
+    await new Promise((r) => setImmediate(r));
+    expect(runs).toBe(2); // once more, not twice more
     finish();
     await first;
-    expect(runs).toBe(1);
+    expect(runs).toBe(2);
+    expect(most).toBe(1);
   });
 
   it("a failed catch-up doesn't stop the next one", async () => {

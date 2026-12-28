@@ -62,6 +62,10 @@ export interface ProtectionStatus extends HealthStatus {
 }
 
 export const RESUME_BELOW = 40;
+/** Offline for less than this: a short blip, so the wait after reconnecting is short too. */
+export const SHORT_OUTAGE_MS = 2 * 60_000;
+/** After a short blip the wait is this share of the usual one (2 to 6 minutes with the default 20 to 60). */
+export const SHORT_OUTAGE_HOLD_SHARE = 0.1;
 
 export class Protection implements SendGuard {
   private readonly repo: Repo;
@@ -76,6 +80,8 @@ export class Protection implements SendGuard {
   private manualOff: Saved["manualOff"];
   private lastRisk: BanRiskLevel;
   private readonly holdMs: () => number;
+  /** When the connection last dropped (ms), until it is back. Not saved: a restart gets the full wait anyway. */
+  private downSince: number | undefined;
 
   constructor(deps: { repo: Repo; logger: Logger; alert?: (text: string) => Promise<void> | void; holdMs?: () => number }) {
     this.repo = deps.repo;
@@ -156,17 +162,33 @@ export class Protection implements SendGuard {
 
   // ── Events from WhatsApp and the outbox ──
 
-  onDisconnected(statusCode: number | undefined): void {
+  /**
+   * `state` is where the link stood when it dropped. Not counted as warning signs:
+   * 515 (WhatsApp asks for a restart, normal right after scanning the QR code) and
+   * drops while not linked yet (an unscanned QR code times out).
+   */
+  onDisconnected(statusCode: number | undefined, state?: string): void {
+    this.downSince ??= this.repo.now().getTime();
+    const harmless = statusCode === 515 || (state === "waiting_for_link" && statusCode !== 401 && statusCode !== 403);
+    if (harmless) return;
     this.health.recordDisconnect(statusCode);
     // Logged out by WhatsApp: when it is linked again, sending waits for "Start sending".
     if (statusCode === 401) this.closeGate("logged_out");
     this.evaluate();
   }
 
-  /** Every time the connection opens: nothing goes out for a while (20 to 60 minutes by default), replies included. */
+  /**
+   * Every time the connection opens: nothing goes out for a while (20 to 60 minutes
+   * by default), replies included. After a short blip (offline under 2 minutes) the
+   * wait is a tenth of that, so a few seconds offline don't stop everything for an hour.
+   */
   onConnected(): void {
     this.health.recordReconnect();
-    this.hold.onReconnect(this.holdMs());
+    const now = this.repo.now().getTime();
+    const blip = this.downSince !== undefined && now - this.downSince < SHORT_OUTAGE_MS;
+    this.downSince = undefined;
+    const ms = this.holdMs();
+    this.hold.onReconnect(blip ? ms * SHORT_OUTAGE_HOLD_SHARE : ms);
     this.save();
   }
 
@@ -246,14 +268,21 @@ export class Protection implements SendGuard {
    * random wait after a connect (Timing page, 20 to 60 minutes by default). A ban-risk pause from before (the logout itself scores high) is
    * cleared too, if the score is now below 40, so one button is enough.
    */
-  startSending(): void {
-    if (!this.gate) return;
+  startSending(): { stillPaused: boolean; score: number } {
+    const score = this.health.getStatus().score;
+    if (!this.gate) return { stillPaused: !!this.paused, score };
     this.gate = undefined;
-    if (this.paused && this.health.getStatus().score < RESUME_BELOW) this.paused = undefined;
+    if (this.paused && score < RESUME_BELOW) this.paused = undefined;
     this.hold.onReconnect(this.holdMs());
     this.save();
     this.logger.info("sending started from the dashboard");
-    this.send(`Bawwab: sending started from the dashboard. Nothing goes out for ${this.holdMinutes()} minutes, then messages go out slowly, one by one.`);
+    // A logout scores high, so right after linking again the ban-risk pause may still hold.
+    this.send(
+      this.paused
+        ? `Bawwab: Start sending pressed, but sending stays paused because of the ban risk (score ${score}). Resume it on the Status page once the score is below ${RESUME_BELOW}; it goes down by itself.`
+        : `Bawwab: sending started from the dashboard. Nothing goes out for ${this.holdMinutes()} minutes, then messages go out slowly, one by one.`,
+    );
+    return { stillPaused: !!this.paused, score };
   }
 
   /** Minutes left of the hold after a connect, restart or Start sending (0 if none). */

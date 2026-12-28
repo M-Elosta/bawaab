@@ -377,6 +377,27 @@ export class Repo {
     ).map(toApplication);
   }
 
+  /**
+   * This person's applications (any state) whose approval or rejection is still
+   * waiting to go to WhatsApp. A request rejected on arrival (blacklisted) is closed
+   * here but still pending in WhatsApp until its reject runs.
+   */
+  findAwaitingWhatsApp(jids: readonly (string | null | undefined)[], phone?: string | null): Application[] {
+    const list = jids.filter((j): j is string => !!j);
+    if (list.length === 0 && !phone) return [];
+    const placeholders = list.map(() => "?").join(",") || "NULL";
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM applications
+           WHERE (requester_jid IN (${placeholders}) OR (? IS NOT NULL AND phone = ?))
+             AND id IN (SELECT application_id FROM group_ops WHERE done_at IS NULL)
+           ORDER BY id`,
+        )
+        .all(...list, phone ?? null, phone ?? null) as Row[]
+    ).map(toApplication);
+  }
+
   /** WAITING_REPLY applications whose quiet period after the last message has ended. */
   listQuietDone(): Application[] {
     return (
@@ -826,8 +847,11 @@ export class Repo {
     this.db.prepare("UPDATE outbox SET sent_at = ?, sending_at = NULL, attempts = attempts + 1, last_error = NULL WHERE id = ?").run(this.nowIso(), id);
   }
 
-  markFailed(id: number, error: string): void {
-    this.db.prepare("UPDATE outbox SET sending_at = NULL, attempts = attempts + 1, last_error = ? WHERE id = ?").run(error.slice(0, 500), id);
+  /** A send failed: try again no earlier than `retryAt` (ISO), if given. */
+  markFailed(id: number, error: string, retryAt?: string): void {
+    this.db
+      .prepare("UPDATE outbox SET sending_at = NULL, attempts = attempts + 1, last_error = ?, not_before = COALESCE(?, not_before) WHERE id = ?")
+      .run(error.slice(0, 500), retryAt ?? null, id);
   }
 
   /**

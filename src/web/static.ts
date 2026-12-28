@@ -1,7 +1,7 @@
 // The files that make the dashboard installable as a phone app: the web app
 // manifest and the Bawwab logo in the sizes phones ask for. They hold nothing
-// private, so they are served without signing in (phones fetch them without the
-// session cookie). Read once at startup; nothing here comes from a request.
+// private, so phones may cache them. Read once at startup; nothing here comes
+// from a request.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 

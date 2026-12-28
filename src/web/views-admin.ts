@@ -151,10 +151,11 @@ function rightNowSection(ctx: PageContext, d: StatusData): Html {
   if (p?.pausedAt) lines.push(html`<p class="warning" role="alert"><strong>Sending paused because of the ban risk</strong> since ${formatLocal(p.pausedAt, ctx.tz)}. See Ban protection below.</p>`);
   if (d.switches?.sendingOff) lines.push(html`<p class="warning" role="status"><strong>Sending is turned off</strong> (Switches below).</p>`);
   if (d.switches?.receivingOffSince) lines.push(html`<p class="warning" role="status"><strong>Replies are turned off</strong> (Switches below).</p>`);
-  if (state === "connected" && !p?.gate && p?.reconnectHoldUntil) {
+  // Only when nothing else holds sending: otherwise "it starts by itself" wouldn't be true.
+  if (state === "connected" && !p?.gate && !p?.pausedAt && !d.switches?.sendingOff && p?.reconnectHoldUntil) {
     lines.push(html`<p class="notice" role="status"><strong>Connected. Sending starts at about ${formatClock(p.reconnectHoldUntil, ctx.tz)}.</strong> After every reconnect, restart or Start sending, nothing goes out for a random ${
       d.switches?.afterConnectMin ? `${d.switches.afterConnectMin.min} to ${d.switches.afterConnectMin.max} minutes` : "while"
-    }, on purpose, so the bot looks less like a bot. Nothing to do: it starts by itself.</p>`);
+    } (a tenth of that after a blip of under 2 minutes), on purpose, so the bot looks less like a bot. Nothing to do: it starts by itself.</p>`);
   }
   if (lines.length === 0 && state === "connected") lines.push(html`<p class="notice" role="status"><strong>Running.</strong> Nothing needs you here.</p>`);
   return html`<section class="card"><h2>Right now</h2>${lines}</section>`;
@@ -163,7 +164,7 @@ function rightNowSection(ctx: PageContext, d: StatusData): Html {
 /** After a new link or a logout: sending waits for "Start sending". */
 function gateSection(ctx: PageContext, p: ProtectionStatus | undefined, afterConnectMin?: { min: number; max: number }): Html {
   if (!p?.gate) return html``;
-  return html`<p class="warning" role="alert"><strong>Sending waits for you to press Start sending.</strong> ${
+  return html`<p class="warning" role="alert"><strong>Sending waits for ${ctx.role === "agent" ? "the user" : "you"} to press Start sending.</strong> ${
     p.gate.reason === "new_link" ? "A phone was linked" : "WhatsApp logged the bot out"
   } at ${formatLocal(p.gate.since, ctx.tz)}, so the bot holds everything (messages, approvals, rejections) until you say go. This is on purpose after every new link, even of the same phone. Check the waiting messages under Outbox first.</p>
 ${
@@ -307,7 +308,8 @@ ${protectionSection(ctx, d.protection, d.groupOps)}
   <dt>Next run</dt><dd>${d.daily.nextRun === "due" ? "now (as soon as WhatsApp is connected)" : d.daily.nextRun}</dd>
 </dl></section>`,
     // While reconnecting, look again soon so the page shows when it's back.
-    d.link.state === "connecting" ? { refreshSeconds: 10 } : {},
+    // To plain /status, so a one-time notice ("Sending started") doesn't come back with every reload.
+    d.link.state === "connecting" ? { refreshSeconds: 10, refreshUrl: "/status" } : {},
   );
 }
 

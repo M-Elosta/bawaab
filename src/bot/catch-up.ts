@@ -5,6 +5,8 @@
 
 export class CatchUp {
   private running = false;
+  /** A connect came in while a run was going: run once more when it ends (its WhatsApp calls may have hit the old connection). */
+  private again = false;
   private readonly run: () => Promise<unknown>;
   private readonly onError: (err: unknown) => void;
 
@@ -13,14 +15,22 @@ export class CatchUp {
     this.onError = onError;
   }
 
-  /** Call on every (re)connect. A connect while one is still running is covered by it. */
+  /** Call on every (re)connect. A connect while one is still running makes it run once more afterwards. */
   async onConnected(): Promise<void> {
-    if (this.running) return;
+    if (this.running) {
+      this.again = true;
+      return;
+    }
     this.running = true;
     try {
-      await this.run();
-    } catch (err) {
-      this.onError(err);
+      do {
+        this.again = false;
+        try {
+          await this.run();
+        } catch (err) {
+          this.onError(err);
+        }
+      } while (this.again);
     } finally {
       this.running = false;
     }

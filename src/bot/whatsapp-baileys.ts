@@ -44,6 +44,12 @@ export class BaileysWhatsApp implements WhatsApp {
   private connected = false;
   private failedAttempts = 0;
   private stopped = false;
+  /**
+   * Counts connects. A connect waits on the network before it opens a socket; if a
+   * newer connect, a stop or an unlink starts meanwhile, the older one gives up, so
+   * there are never two sockets on one login (WhatsApp would answer 440 "replaced").
+   */
+  private generation = 0;
   /** The automatic reconnect waiting after a close; cancelled by any manual connect or stop. */
   private readonly retry = new ReconnectTimer();
   private status: LinkStatus = { state: "connecting", since: new Date().toISOString() };
@@ -62,6 +68,7 @@ export class BaileysWhatsApp implements WhatsApp {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.generation++;
     this.retry.cancel();
     this.connected = false;
     await this.sock?.end(undefined);
@@ -93,6 +100,7 @@ export class BaileysWhatsApp implements WhatsApp {
   async unlink(): Promise<void> {
     const { logger } = this.opts;
     this.stopped = true; // ignore the close events that logout and end cause
+    this.generation++; // a connect still starting gives up
     this.retry.cancel();
     if (this.sock && this.connected) {
       try {
@@ -116,6 +124,7 @@ export class BaileysWhatsApp implements WhatsApp {
 
   async reconnect(): Promise<void> {
     this.stopped = true;
+    this.generation++; // a connect still starting gives up
     this.retry.cancel();
     await this.sock?.end(undefined).catch(() => undefined);
     this.sock = undefined;
@@ -230,12 +239,17 @@ export class BaileysWhatsApp implements WhatsApp {
   private async connect(): Promise<void> {
     const { logger } = this.opts;
     this.retry.cancel();
+    const generation = ++this.generation;
+    const outdated = () => generation !== this.generation || this.stopped;
     // Never two sockets at once: close any previous one first (its events are ignored).
     const previous = this.sock;
     this.sock = undefined;
     await previous?.end(undefined).catch(() => undefined);
+    if (outdated()) return;
     const { state, saveCreds } = await useMultiFileAuthState(this.opts.authDir);
+    if (outdated()) return;
     const { version, error } = await fetchLatestBaileysVersion();
+    if (outdated()) return;
     if (error) logger.warn("Could not fetch the latest WhatsApp Web version, using the one bundled with Baileys.");
 
     const sock = makeWASocket({
@@ -257,7 +271,7 @@ export class BaileysWhatsApp implements WhatsApp {
         for (const [name, payload] of Object.entries(events)) this.opts.onRawEvent(name, payload);
       }
 
-      if (events["creds.update"]) await saveCreds();
+      if (events["creds.update"]) await this.safely("saving the WhatsApp login", () => saveCreds());
 
       const update = events["connection.update"];
       if (update) {
@@ -272,7 +286,8 @@ export class BaileysWhatsApp implements WhatsApp {
           this.connected = true;
           this.failedAttempts = 0;
           this.setState("connected");
-          logger.info({ me: this.ownJids() }, "WhatsApp connected");
+          // Not the number itself: logs never hold phone numbers.
+          logger.info("WhatsApp connected");
           await this.safely("onConnected", () => this.opts.events?.onConnected?.());
         }
         if (update.connection === "close") this.onClose(update.lastDisconnect?.error);

@@ -42,7 +42,7 @@ export function decisionsWarningPage(ctx: PageContext): Html {
     ctx,
     html`<h1>Export decisions</h1>
 <p class="warning" role="alert">This file holds personal data: applicants' names, IDs, graduation years and phone numbers, with each decision. It does not include their messages. Store it privately and delete it when you no longer need it.</p>
-<p><a class="button" href="/export/decisions.csv?ok=1">Download the decisions CSV</a></p>
+<form method="post" action="/export/decisions.csv"><button type="submit" class="primary">Download the decisions CSV</button></form>
 <p><a href="/export">Back</a></p>`,
   );
 }

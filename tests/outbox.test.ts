@@ -60,7 +60,12 @@ describe("outbox worker", () => {
     const t = setup();
     queue(t, 1);
     t.wa.failSends = 10;
-    for (let i = 0; i < MAX_SEND_ATTEMPTS; i++) expect(await t.outbox.step()).toBe("failed");
+    for (let i = 0; i < MAX_SEND_ATTEMPTS; i++) {
+      expect(await t.outbox.step()).toBe("failed");
+      // Not again right away (each try shows "typing..." again): 10 minutes, then double each time.
+      expect(await t.outbox.step()).not.toBe("failed");
+      t.advance(10 * 60_000 * 2 ** i);
+    }
     expect(await t.outbox.step()).toBe("idle");
     expect(t.repo.countFailed(MAX_SEND_ATTEMPTS)).toBe(1);
   });

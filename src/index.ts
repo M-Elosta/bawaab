@@ -30,6 +30,9 @@ console.log(formatConfigSummary(config));
 
 ensureDataDirs();
 const logger = createLogger();
+// A promise that fails with nobody waiting for it (for example inside a Baileys event)
+// is logged instead of ending the program in the middle of a send.
+process.on("unhandledRejection", (err) => logger.error({ err }, "unhandled promise rejection"));
 const repo = new Repo(openDb(DB_PATH));
 logger.info({ db: DB_PATH, schemaVersion: repo.getMeta("schema_version") }, "database ready");
 // The dashboard has no passwords any more: say so if .env still has them.
@@ -61,7 +64,8 @@ const wa = new BaileysWhatsApp({
     },
     onText: (message) => bot?.handleText(message),
     // Anti-ban: warning signs for the ban-risk score, and WhatsApp's reach-out lock (463).
-    onDisconnected: (statusCode) => protection?.onDisconnected(statusCode),
+    // Where the link stood when it dropped: an unscanned QR code timing out is no warning sign.
+    onDisconnected: (statusCode) => protection?.onDisconnected(statusCode, wa.linkStatus().state),
     onReachoutLock: (update) => protection?.onReachoutLock(update),
     // WhatsApp Business chat labels created, renamed or deleted (on the phone too).
     onLabelEdit: (edit) => labeler?.onLabelEdit(edit),

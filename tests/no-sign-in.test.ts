@@ -42,12 +42,19 @@ describe("AI agent view", () => {
     expect(page).toContain('<form method="post" action="/agent-mode">');
     const res = await t.app.request("/agent-mode", { method: "POST", headers: FORM });
     expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/agent-mode/check");
     const cookie = res.headers.get("set-cookie")!;
     expect(cookie).toMatch(/^bawwab_agent=1;/);
     expect(cookie).toContain("HttpOnly");
-    expect(cookie).toContain("SameSite=Strict");
+    // Lax: kept when the agent follows a link from another site (Strict would drop it, and the page would open with full rights).
+    expect(cookie).toContain("SameSite=Lax");
     expect(cookie).toContain(`Max-Age=${400 * 86_400}`);
     const headers = { cookie: "bawwab_agent=1" };
+    // The check page says it worked only if the browser really sent the cookie back.
+    expect(await (await t.app.request("/agent-mode/check", { headers })).text()).toContain("This browser is now in the AI agent view");
+    const dropped = await t.app.request("/agent-mode/check");
+    expect(dropped.status).toBe(409);
+    expect(await dropped.text()).toContain("still has full access");
     const home = await (await t.app.request("/", { headers })).text();
     expect(home).toContain("AI agent view");
     expect(home).not.toContain('href="/settings"');

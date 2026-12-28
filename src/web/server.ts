@@ -85,6 +85,7 @@ import {
   confirmPage,
   errorPage,
   homePage,
+  agentModeCheckPage,
   agentModePage,
   type PageContext,
 } from "./views.ts";
@@ -152,7 +153,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
     const role = c.get("role");
     if (!role) return { tz: config.TZ, path: c.req.path };
     const counts = repo.countByState();
-    const halted = [deps.protection?.pauseLabel(), settings.receivingOff() ? "Replies off" : undefined].filter((x): x is string => !!x);
+    const pause = deps.protection?.pauseLabel();
+    // The AI agent has no Start sending button: tell it who it waits for.
+    const halted = [role === "agent" && pause === "Press Start sending" ? "Waiting for the user" : pause, settings.receivingOff() ? "Replies off" : undefined].filter((x): x is string => !!x);
     const hold = deps.protection?.allBlockedUntil();
     const holdUntil = hold && hold > repo.now() ? hold.toISOString() : undefined;
     return { tz: config.TZ, path: c.req.path, role, linkState: wa.linkStatus().state, halted, holdUntil, waiting: counts.NEEDS_REVIEW + counts.NEEDS_HUMAN };
@@ -227,14 +230,24 @@ export function createApp(deps: WebDeps): Hono<Env> {
   app.post("/agent-mode", (c) => {
     setCookie(c, AGENT_COOKIE, "1", {
       httpOnly: true,
-      secure: deps.secureCookies ?? true,
-      sameSite: "Strict",
+      // Secure only over HTTPS (a browser drops a Secure cookie on plain http, which would leave it with full rights).
+      secure: deps.secureCookies ?? new URL(config.DASHBOARD_URL).protocol === "https:",
+      // Lax, not Strict: Strict leaves the cookie out when the agent follows a link from another site,
+      // and without it that page would open with full rights. This cookie only takes rights away.
+      sameSite: "Lax",
       path: "/",
       maxAge: AGENT_COOKIE_DAYS * 24 * 3600,
     });
-    repo.addEvent(null, "user", "agent_mode_on", "A browser was switched to the AI agent view");
-    logger.info("a browser was switched to the AI agent view");
-    return c.redirect("/", 303);
+    return c.redirect("/agent-mode/check", 303);
+  });
+  // Did the browser keep the cookie? Only then is it really in the AI agent view.
+  app.get("/agent-mode/check", (c) => {
+    const ok = c.get("role") === "agent";
+    if (ok) {
+      repo.addEvent(null, "user", "agent_mode_on", "A browser was switched to the AI agent view");
+      logger.info("a browser was switched to the AI agent view");
+    }
+    return c.html(agentModeCheckPage(ctx(c), ok), ok ? 200 : 409);
   });
 
   app.onError((err, c) => {
@@ -292,18 +305,24 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   const groupName = (jid: string) => settings.groups.get(jid)?.name ?? jid;
 
-  const showApplication = (c: Context<Env>, id: number, extra: { notice?: string; error?: string } = {}, status: 200 | 400 | 409 | 502 = 200) => {
-    const application = repo.getApplication(id);
-    if (!application) return c.html(errorPage(ctx(c), "Not found", `There is no Applicant #${id}.`, { href: "/", label: "Back to applications" }), 404);
+  /** The checks shown on an application page: blacklist, same ID or phone as someone else, near a blacklisted entry. */
+  const warningsFor = (application: NonNullable<ReturnType<typeof repo.getApplication>>): string[] => {
     const warnings = reviewWarnings({
-      sameAndrewId: application.andrewId ? repo.othersWithAndrewId(application.andrewId, id) : [],
-      samePhone: application.phone ? repo.othersWithPhone(application.phone, id) : [],
+      sameAndrewId: application.andrewId ? repo.othersWithAndrewId(application.andrewId, application.id) : [],
+      samePhone: application.phone ? repo.othersWithPhone(application.phone, application.id) : [],
       nearBlacklisted: nearBlacklist(repo.listBlacklist(), { phone: application.phone, andrewId: application.andrewId }),
     });
     const blacklisted = repo.findBlacklisted({ phone: application.phone, andrewId: application.andrewId, groupJid: application.groupJid });
     if (blacklisted) {
       warnings.unshift(`On the blacklist: ${blacklisted.reason ?? "no reason given"} (their ${blacklisted.kind === "phone" ? "phone number" : "ID"}).`);
     }
+    return warnings;
+  };
+
+  const showApplication = (c: Context<Env>, id: number, extra: { notice?: string; error?: string } = {}, status: 200 | 400 | 409 | 502 = 200) => {
+    const application = repo.getApplication(id);
+    if (!application) return c.html(errorPage(ctx(c), "Not found", `There is no Applicant #${id}.`, { href: "/", label: "Back to applications" }), 404);
+    const warnings = warningsFor(application);
     return c.html(
       applicationPage(
         { ...ctx(c), marker: newMarkerCode((n) => randomBytes(n)) },
@@ -394,7 +413,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   /** Why this role can't do this action now, or undefined if it can. The server always checks. */
   const checkAction = (role: Role, state: State, action: DashboardAction, note: string): { text: string; status: 400 | 403 | 409 } | undefined => {
-    if (!mayActOn(role, state, action, perms())) return { text: "Your login is not allowed to do this.", status: 403 };
+    if (!mayActOn(role, state, action, perms())) return { text: role === "agent" ? "The AI agent view can't do this." : "That isn't possible for this application.", status: 403 };
     if (!(DASHBOARD_ACTIONS[action].from as readonly State[]).includes(state)) {
       return { text: `This application is ${state}; that action is not available.`, status: 409 };
     }
@@ -469,7 +488,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
   };
 
   app.get("/bulk-approve/confirm", (c) => {
-    if (!roleMay(c.get("role"), "approve", perms())) return c.html(errorPage(ctx(c), "Not possible", "Your login is not allowed to do this."), 403);
+    if (!roleMay(c.get("role"), "approve", perms())) return c.html(errorPage(ctx(c), "Not possible", "The AI agent view can't do this."), 403);
     const apps = bulkIds(c.req.queries("id")).map((i) => repo.getApplication(i)).filter((a): a is NonNullable<typeof a> => !!a && a.state === "NEEDS_REVIEW");
     if (apps.length === 0) return c.html(errorPage(ctx(c), "Nothing selected", "Tick at least one applicant in Needs review.", { href: "/?tab=review", label: "Back to Needs review" }), 400);
     return c.html(bulkConfirmPage(ctx(c), { apps, groupName }));
@@ -477,7 +496,7 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   app.post("/bulk-approve", async (c) => {
     const role = c.get("role");
-    if (!roleMay(role, "approve", perms())) return c.html(errorPage(ctx(c), "Not possible", "Your login is not allowed to do this."), 403);
+    if (!roleMay(role, "approve", perms())) return c.html(errorPage(ctx(c), "Not possible", "The AI agent view can't do this."), 403);
     const body = await c.req.parseBody({ all: true });
     const note = str(body.note, MAX_NOTE) || null;
     const ids = bulkIds(body.id);
@@ -490,6 +509,11 @@ export function createApp(deps: WebDeps): Hono<Env> {
       const application = repo.getApplication(id);
       if (!application || application.state !== "NEEDS_REVIEW") {
         results.push({ id, ok: false, error: "it is no longer in Needs review" });
+        continue;
+      }
+      // The AI agent never approves past a warning it hasn't seen: those need their own page.
+      if (role === "agent" && warningsFor(application).length > 0) {
+        results.push({ id, ok: false, error: "it has a warning (same ID or phone as someone else, or near the blacklist): open it and review it on its own" });
         continue;
       }
       const r = await performAction(deps, id, "approve", role, note);
@@ -675,6 +699,8 @@ export function createApp(deps: WebDeps): Hono<Env> {
         return "Sending resumed.";
       case "started":
         return `Sending started. ${wait}`;
+      case "started_paused":
+        return `Start sending is done, but sending stays paused because of the ban risk (a logout counts high). Resume it under Ban protection once the score is below 40; it goes down by itself.`;
       case "sending_on":
         return `Sending is on again. ${wait}`;
       case "sending_off":
@@ -723,9 +749,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   // "Start sending" after a new link or a logout (user only).
   app.post("/status/start", userOnly, (c) => {
-    deps.protection?.startSending();
+    const r = deps.protection?.startSending();
     repo.addEvent(null, "user", "sending_started", "Sending started from the Status page");
-    return c.redirect("/status?done=started", 303);
+    return c.redirect(`/status?done=${r?.stillPaused ? "started_paused" : "started"}`, 303);
   });
 
   // The "Send messages" switch (user only). Off holds everything that goes to WhatsApp.
@@ -1075,8 +1101,9 @@ export function createApp(deps: WebDeps): Hono<Env> {
 
   app.get("/export/decisions", (c) => c.html(decisionsWarningPage(ctx(c))));
 
-  app.get("/export/decisions.csv", (c) => {
-    if (c.req.query("ok") !== "1") return c.redirect("/export/decisions", 303);
+  // The file is a POST from the warning page, so another website can't start the download (the form check covers it).
+  app.get("/export/decisions.csv", (c) => c.redirect("/export/decisions", 303));
+  app.post("/export/decisions.csv", (c) => {
     repo.addEvent(null, "user", "export", "Decisions CSV downloaded (contains personal data)");
     return download(
       c,
